@@ -1,0 +1,279 @@
+import SwiftUI
+import UserNotifications
+
+struct AppCategory: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var name: String
+    var hex: String
+}
+
+struct CalendarEntry: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var title: String
+    var categoryID: UUID
+    var date: Date?
+    var endDate: Date?
+    var notes = ""
+    var reminderEnabled = false
+    var reminderHours = 24
+    var completed = false
+}
+
+@MainActor final class CalendarStore: ObservableObject {
+    @Published var categories: [AppCategory] { didSet { persist() } }
+    @Published var entries: [CalendarEntry] { didSet { persist() } }
+    private let categoryKey = "organizza.categories"
+    private let entryKey = "organizza.entries"
+
+    init() {
+        let d = UserDefaults.standard
+        if let data = d.data(forKey: categoryKey), let value = try? JSONDecoder().decode([AppCategory].self, from: data) {
+            categories = value
+        } else {
+            categories = [AppCategory(name: "Università", hex: "3988DB"), AppCategory(name: "Viaggi", hex: "D6A64B"), AppCategory(name: "Svago", hex: "A875C9"), AppCategory(name: "Lavoro", hex: "42A878"), AppCategory(name: "Promemoria", hex: "E56A63"), AppCategory(name: "Personale", hex: "8B929B"), AppCategory(name: "Compleanni", hex: "D98AA7")]
+        }
+        if let data = d.data(forKey: entryKey), let value = try? JSONDecoder().decode([CalendarEntry].self, from: data) { entries = value } else { entries = [] }
+    }
+    func persist() {
+        if let data = try? JSONEncoder().encode(categories) { UserDefaults.standard.set(data, forKey: categoryKey) }
+        if let data = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(data, forKey: entryKey) }
+    }
+    func category(_ entry: CalendarEntry) -> AppCategory { categories.first(where: { $0.id == entry.categoryID }) ?? categories.first ?? AppCategory(name: "Altro", hex: "999999") }
+    func add(_ entry: CalendarEntry) { entries.append(entry); schedule(entry) }
+    func update(_ entry: CalendarEntry) {
+        if let i = entries.firstIndex(where: { $0.id == entry.id }) { entries[i] = entry }
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [entry.id.uuidString]); schedule(entry)
+    }
+    func delete(_ entry: CalendarEntry) {
+        entries.removeAll { $0.id == entry.id }
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [entry.id.uuidString])
+    }
+    private func schedule(_ entry: CalendarEntry) {
+        guard entry.reminderEnabled, let date = entry.date else { return }
+        let fire = date.addingTimeInterval(-Double(entry.reminderHours * 3600))
+        guard fire > Date() else { return }
+        let content = UNMutableNotificationContent(); content.title = entry.title; content.body = "Hai un impegno in programma."; content.sound = .default
+        let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: fire)
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: entry.id.uuidString, content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
+    }
+}
+
+struct ContentView: View {
+    @StateObject private var store = CalendarStore()
+    @Environment(\.colorScheme) private var scheme
+    @State private var isHome = true
+    @State private var month = Calendar.current.dateInterval(of: .month, for: Date())?.start ?? Date()
+    @State private var selectedDate = Calendar.current.startOfDay(for: Date())
+    @State private var mode = "Mese"
+    @State private var selectedCategories: Set<UUID> = []
+    @State private var showEditor = false
+    @State private var editing: CalendarEntry?
+    @State private var detail: CalendarEntry?
+    @State private var showCategory = false
+    @State private var editingCategory: AppCategory?
+    @State private var showExpired = false
+    @State private var showSearch = false
+    private var p: Palette { Palette(dark: scheme == .dark) }
+    private var visible: [CalendarEntry] { selectedCategories.isEmpty ? store.entries : store.entries.filter { selectedCategories.contains($0.categoryID) } }
+
+    var body: some View {
+        Group { isHome ? AnyView(home) : AnyView(calendarScreen) }
+            .tint(p.gold)
+            .onAppear { UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in } }
+            .sheet(isPresented: $showEditor) { EntryEditor(store: store, entry: editing, defaultDate: selectedDate, palette: p) }
+            .sheet(item: $detail) { item in EntryDetail(entry: item, category: store.category(item), palette: p, edit: { editing = item; detail = nil; showEditor = true }, delete: { store.delete(item); detail = nil }) }
+            .sheet(isPresented: $showCategory) { CategoryEditor(store: store, category: editingCategory, palette: p) }
+            .sheet(isPresented: $showExpired) { ExpiredView(store: store, palette: p) { detail = $0 } }
+            .sheet(isPresented: $showSearch) { SearchView(store: store, palette: p) { detail = $0 } }
+    }
+
+    private var home: some View {
+        ZStack { p.background.ignoresSafeArea(); VStack(alignment: .leading, spacing: 22) {
+            Text("La mia organizzazione").font(.system(size: 29, weight: .bold, design: .rounded)).foregroundStyle(p.primary)
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
+                Button { isHome = false } label: { Tile(title: "Calendario", subtitle: "Eventi e promemoria", icon: "calendar", p: p) }
+                Tile(title: "Funzione 2", subtitle: "Da progettare", icon: "square.grid.2x2", p: p, muted: true)
+                Tile(title: "Funzione 3", subtitle: "Da progettare", icon: "sparkles", p: p, muted: true)
+                Tile(title: "Funzione 4", subtitle: "Da progettare", icon: "plus", p: p, muted: true)
+            }
+            Spacer(); Text("Le altre funzioni verranno aggiunte in seguito.").font(.footnote).foregroundStyle(p.secondary)
+        }.padding(22) }
+    }
+
+    private var calendarScreen: some View {
+        ZStack { p.background.ignoresSafeArea(); ScrollView(showsIndicators: false) {
+            VStack(spacing: 13) {
+                HStack {
+                    Button { isHome = true } label: { Label("Funzioni", systemImage: "chevron.left").font(.subheadline.bold()) }
+                    Spacer()
+                    VStack(spacing: 2) { Image(systemName: "calendar").font(.title2); Text("Calendario").font(.headline.bold()) }
+                    Spacer()
+                    Button { showSearch = true } label: { Image(systemName: "magnifyingglass").font(.title2) }
+                    Button { editing = nil; showEditor = true } label: { Image(systemName: "plus").font(.title2) }
+                }.foregroundStyle(p.gold).padding(.top, 8)
+                HStack {
+                    Button { shiftMonth(-1) } label: { Image(systemName: "chevron.left") }
+                    Spacer()
+                    Text(monthTitle(month)).font(.system(size: 24, weight: .bold, design: .rounded))
+                    Spacer()
+                    Menu { Picker("Vista", selection: $mode) { Text("Mese").tag("Mese"); Text("Settimana").tag("Settimana"); Text("Giorno").tag("Giorno") } } label: {
+                        HStack(spacing: 10) { Image(systemName: mode == "Mese" ? "calendar" : mode == "Settimana" ? "rectangle.split.3x1" : "list.bullet"); Image(systemName: "chevron.down").font(.caption) }.padding(10).background(p.control, in: Capsule())
+                    }
+                }.foregroundStyle(p.primary).padding(.horizontal, 8)
+                if mode == "Mese" { monthGrid } else if mode == "Settimana" { weekView } else { dayView }
+                categoryStrip
+                lowerPanels
+            }.padding(.horizontal, 12).padding(.bottom, 24)
+        } }
+    }
+
+    private var monthGrid: some View {
+        VStack(spacing: 5) {
+            HStack { ForEach(["L","M","M","G","V","S","D"], id: \.self) { Text($0).font(.caption.bold()).foregroundStyle(p.secondary).frame(maxWidth: .infinity) } }.padding(.vertical, 8)
+            let dates = monthDates(month)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 7), spacing: 5) {
+                ForEach(dates.indices, id: \.self) { index in
+                    if let date = dates[index] { MonthCell(date: date, selected: $selectedDate, entries: entries(on: date), store: store, p: p, onEntry: { detail = $0 }).frame(minHeight: 76) }
+                    else { Color.clear.frame(height: 76) }
+                }
+            }
+            HStack {
+                Button("Oggi") { selectedDate = Calendar.current.startOfDay(for: Date()); month = Calendar.current.dateInterval(of: .month, for: Date())?.start ?? Date() }
+                Spacer(); Button { mode = "Mese" } label: { Image(systemName: "calendar") }; Button { mode = "Giorno" } label: { Image(systemName: "tray.full") }
+            }.font(.subheadline.bold()).foregroundStyle(p.primary).padding(.horizontal, 8).padding(.vertical, 8)
+        }.padding(10).background(p.card, in: RoundedRectangle(cornerRadius: 21)).overlay(RoundedRectangle(cornerRadius: 21).stroke(p.border, lineWidth: 0.8))
+    }
+
+    private var weekView: some View {
+        let start = Calendar.current.dateInterval(of: .weekOfYear, for: selectedDate)?.start ?? selectedDate
+        return VStack(spacing: 7) { ForEach(0..<7, id: \.self) { n in
+            if let date = Calendar.current.date(byAdding: .day, value: n, to: start) {
+                Button { selectedDate = date; mode = "Giorno" } label: {
+                    HStack(alignment: .top) {
+                        VStack { Text(date.formatted(.dateTime.weekday(.abbreviated))); Text(date.formatted(.dateTime.day())) }.frame(width: 48).foregroundStyle(Calendar.current.isDate(date, inSameDayAs: selectedDate) ? p.gold : p.primary)
+                        VStack(alignment: .leading, spacing: 4) { ForEach(entries(on: date)) { e in EventChip(entry: e, category: store.category(e), p: p).onTapGesture { detail = e } }; if entries(on: date).isEmpty { Text("Nessun evento").font(.caption).foregroundStyle(p.secondary) } }
+                        Spacer(minLength: 0)
+                    }.padding(9).background(p.card, in: RoundedRectangle(cornerRadius: 12))
+                }.buttonStyle(.plain)
+            }
+        } }
+    }
+
+    private var dayView: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack { Button { selectedDate = Calendar.current.date(byAdding: .day, value: -1, to: selectedDate) ?? selectedDate } label: { Image(systemName: "chevron.left") }; Spacer(); Text(selectedDate.formatted(date: .complete, time: .omitted)).font(.headline); Spacer(); Button { selectedDate = Calendar.current.date(byAdding: .day, value: 1, to: selectedDate) ?? selectedDate } label: { Image(systemName: "chevron.right") } }
+            ForEach(entries(on: selectedDate)) { e in Button { detail = e } label: { EntryRow(entry: e, category: store.category(e), p: p) }.buttonStyle(.plain) }
+            if entries(on: selectedDate).isEmpty { Text("Nessun impegno per questa giornata.").foregroundStyle(p.secondary).padding() }
+        }.padding(12).background(p.card, in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var categoryStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) {
+            ForEach(store.categories) { c in
+                let active = selectedCategories.contains(c.id)
+                Button { if active { selectedCategories.remove(c.id) } else { selectedCategories.insert(c.id) } } label: {
+                    HStack(spacing: 6) { Circle().fill(Color(hex: c.hex)).frame(width: 8, height: 8); Text(c.name).font(.caption.bold()) }
+                        .padding(.horizontal, 11).padding(.vertical, 9).background(Color(hex: c.hex).opacity(active ? 0.27 : 0.12), in: Capsule()).overlay(Capsule().stroke(Color(hex: c.hex).opacity(0.65), lineWidth: 1))
+                }.buttonStyle(.plain).foregroundStyle(p.primary).contextMenu { Button("Modifica") { editingCategory = c; showCategory = true }; Button("Elimina", role: .destructive) { store.categories.removeAll { $0.id == c.id }; selectedCategories.remove(c.id) } }
+            }
+            Button { editingCategory = nil; showCategory = true } label: { Image(systemName: "plus").frame(width: 37, height: 37).background(p.card, in: Circle()).overlay(Circle().stroke(p.gold, lineWidth: 1)) }
+        } }.foregroundStyle(p.gold)
+    }
+
+    private var lowerPanels: some View {
+        HStack(alignment: .top, spacing: 9) {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("In scadenza", systemImage: "calendar.badge.clock").font(.system(size: 15, weight: .bold)).foregroundStyle(p.gold)
+                Text("Questa settimana").font(.caption2).foregroundStyle(p.secondary)
+                ScrollView { VStack(spacing: 0) { ForEach(upcoming.prefix(10)) { e in Button { detail = e } label: { CompactRow(entry: e, category: store.category(e), p: p) }.buttonStyle(.plain); Divider().overlay(p.border) } } }.frame(maxHeight: 245)
+                Button { showExpired = true } label: { Label("Eventi scaduti", systemImage: "clock.arrow.circlepath").font(.system(size: 11, weight: .bold)).frame(maxWidth: .infinity).padding(.vertical, 10).background(p.gold.opacity(0.17), in: Capsule()) }.foregroundStyle(p.gold)
+            }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 18)).overlay(RoundedRectangle(cornerRadius: 18).stroke(p.border, lineWidth: 0.8))
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Senza data", systemImage: "pin.fill").font(.system(size: 15, weight: .bold)).foregroundStyle(p.gold)
+                ScrollView { VStack(spacing: 0) { ForEach(visible.filter { $0.date == nil }) { e in
+                    HStack(alignment: .top, spacing: 6) {
+                        Button { var copy = e; copy.completed.toggle(); store.update(copy) } label: { Image(systemName: e.completed ? "checkmark.circle.fill" : "circle").foregroundStyle(e.completed ? p.gold : p.secondary) }.buttonStyle(.plain)
+                        Button { detail = e } label: { VStack(alignment: .leading, spacing: 5) { Text(e.title).font(.system(size: 11, weight: .medium)).foregroundStyle(p.primary).multilineTextAlignment(.leading); CategoryPill(category: store.category(e)) } }.buttonStyle(.plain)
+                        Spacer(minLength: 0)
+                    }.padding(.vertical, 9); Divider().overlay(p.border)
+                } } }.frame(maxHeight: 280)
+                Button { editing = nil; showEditor = true } label: { Label("Aggiungi", systemImage: "plus").font(.caption.bold()).frame(maxWidth: .infinity).padding(.vertical, 9).background(p.control, in: Capsule()) }.foregroundStyle(p.gold)
+            }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 18)).overlay(RoundedRectangle(cornerRadius: 18).stroke(p.border, lineWidth: 0.8))
+        }
+    }
+
+    private var upcoming: [CalendarEntry] {
+        let cal = Calendar.current; let start = cal.dateInterval(of: .weekOfYear, for: Date())?.start ?? Date(); let end = cal.date(byAdding: .day, value: 7, to: start) ?? Date()
+        return visible.filter { guard let d = $0.date else { return false }; return d >= start && d < end && !$0.completed }.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
+    }
+    private func entries(on date: Date) -> [CalendarEntry] { visible.filter { guard let d = $0.date else { return false }; return Calendar.current.isDate(d, inSameDayAs: date) }.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) } }
+    private func shiftMonth(_ amount: Int) { month = Calendar.current.date(byAdding: .month, value: amount, to: month) ?? month }
+}
+
+struct MonthCell: View {
+    let date: Date; @Binding var selected: Date; let entries: [CalendarEntry]; @ObservedObject var store: CalendarStore; let p: Palette; let onEntry: (CalendarEntry) -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Button { selected = date } label: { Text(date.formatted(.dateTime.day())).font(.system(size: 14, weight: Calendar.current.isDate(date, inSameDayAs: selected) ? .heavy : .semibold)).foregroundStyle(Calendar.current.isDate(date, inSameDayAs: selected) ? p.selectedText : p.primary).frame(width: 26, height: 26).background(Calendar.current.isDate(date, inSameDayAs: selected) ? p.gold : .clear, in: Circle()).frame(maxWidth: .infinity) }.buttonStyle(.plain)
+            ForEach(entries.prefix(3)) { e in Button { onEntry(e) } label: { EventChip(entry: e, category: store.category(e), p: p) }.buttonStyle(.plain) }
+            if entries.count > 3 { Text("+\(entries.count - 3)").font(.system(size: 9, weight: .bold)).foregroundStyle(p.secondary).padding(.leading, 3) }
+            Spacer(minLength: 0)
+        }.frame(maxWidth: .infinity, alignment: .top).padding(.vertical, 2)
+    }
+}
+
+struct EventChip: View {
+    let entry: CalendarEntry; let category: AppCategory; let p: Palette
+    var body: some View { HStack(spacing: 3) { Circle().stroke(Color(hex: category.hex), lineWidth: 2).frame(width: 8, height: 8); Text(entry.title).font(.system(size: 9, weight: .semibold)).lineLimit(1) }.foregroundStyle(p.primary).padding(.horizontal, 4).padding(.vertical, 3).frame(maxWidth: .infinity, alignment: .leading).background(p.chip, in: RoundedRectangle(cornerRadius: 5)) }
+}
+struct CategoryPill: View { let category: AppCategory; var body: some View { Text(category.name).font(.system(size: 9, weight: .semibold)).padding(.horizontal, 7).padding(.vertical, 3).background(Color(hex: category.hex).opacity(0.17), in: Capsule()).foregroundStyle(Color(hex: category.hex)) } }
+struct EntryRow: View { let entry: CalendarEntry; let category: AppCategory; let p: Palette
+    var body: some View { HStack(spacing: 9) { RoundedRectangle(cornerRadius: 3).fill(Color(hex: category.hex)).frame(width: 4, height: 42); VStack(alignment: .leading, spacing: 4) { Text(entry.title).font(.headline).foregroundStyle(p.primary); Text(entry.date?.formatted(date: .omitted, time: .shortened) ?? "Senza data").font(.caption).foregroundStyle(p.secondary) }; Spacer(); CategoryPill(category: category) }.padding(9).background(p.card, in: RoundedRectangle(cornerRadius: 12)) }
+}
+struct CompactRow: View { let entry: CalendarEntry; let category: AppCategory; let p: Palette
+    var body: some View { HStack(alignment: .top, spacing: 6) { RoundedRectangle(cornerRadius: 3).fill(Color(hex: category.hex)).frame(width: 4, height: 42); VStack(alignment: .leading, spacing: 4) { Text(entry.title).font(.system(size: 11, weight: .bold)).foregroundStyle(p.primary).lineLimit(2); if let date = entry.date { Text(date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())).font(.system(size: 9)).foregroundStyle(p.secondary).lineLimit(1) } }; Spacer(minLength: 0); Image(systemName: "chevron.right").font(.caption2).foregroundStyle(p.secondary) }.padding(.vertical, 8) }
+}
+struct Tile: View { let title: String; let subtitle: String; let icon: String; let p: Palette; var muted = false
+    var body: some View { VStack(alignment: .leading, spacing: 12) { Image(systemName: icon).font(.system(size: 28)).foregroundStyle(muted ? p.secondary : p.gold); Spacer(); Text(title).font(.system(size: 18, weight: .bold, design: .rounded)).foregroundStyle(p.primary); Text(subtitle).font(.caption).foregroundStyle(p.secondary) }.padding(16).frame(maxWidth: .infinity, minHeight: 145, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 21)).overlay(RoundedRectangle(cornerRadius: 21).stroke(p.border, lineWidth: 1)) }
+}
+
+struct EntryEditor: View {
+    @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let entry: CalendarEntry?; let defaultDate: Date; let palette: Palette
+    @State private var title = ""; @State private var categoryID: UUID?; @State private var hasDate = true; @State private var date = Date(); @State private var endDate = Date().addingTimeInterval(3600); @State private var notes = ""; @State private var notify = false; @State private var hours = 24
+    var body: some View { NavigationStack { Form {
+        Section("Dettagli") { TextField("Titolo", text: $title); Picker("Categoria", selection: $categoryID) { ForEach(store.categories) { Text($0.name).tag(Optional($0.id)) } }; Toggle("Con data e orario", isOn: $hasDate); if hasDate { DatePicker("Inizio", selection: $date, displayedComponents: [.date, .hourAndMinute]); DatePicker("Fine", selection: $endDate, displayedComponents: [.date, .hourAndMinute]) }; TextField("Note", text: $notes, axis: .vertical) }
+        Section("Notifiche") { Toggle("Avvisami in anticipo", isOn: $notify); if notify { Picker("Anticipo", selection: $hours) { Text("1 ora").tag(1); Text("24 ore").tag(24); Text("48 ore").tag(48); Text("1 settimana").tag(168) } } }
+    }.navigationTitle(entry == nil ? "Nuovo impegno" : "Modifica impegno").navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annulla") { dismiss() } }; ToolbarItem(placement: .confirmationAction) { Button("Salva") { save() }.disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || categoryID == nil) } }.onAppear { load() } }.tint(palette.gold) }
+    private func load() { if let e = entry { title = e.title; categoryID = e.categoryID; hasDate = e.date != nil; date = e.date ?? defaultDate; endDate = e.endDate ?? date.addingTimeInterval(3600); notes = e.notes; notify = e.reminderEnabled; hours = e.reminderHours } else { categoryID = store.categories.first?.id; date = defaultDate; endDate = defaultDate.addingTimeInterval(3600) } }
+    private func save() { let e = CalendarEntry(id: entry?.id ?? UUID(), title: title.trimmingCharacters(in: .whitespaces), categoryID: categoryID!, date: hasDate ? date : nil, endDate: hasDate ? endDate : nil, notes: notes, reminderEnabled: notify, reminderHours: hours, completed: entry?.completed ?? false); if entry == nil { store.add(e) } else { store.update(e) }; dismiss() }
+}
+
+struct EntryDetail: View {
+    @Environment(\.dismiss) private var dismiss; let entry: CalendarEntry; let category: AppCategory; let palette: Palette; let edit: () -> Void; let delete: () -> Void
+    var body: some View { NavigationStack { VStack(alignment: .leading, spacing: 15) { Text(entry.title).font(.largeTitle.bold()).foregroundStyle(palette.primary); CategoryPill(category: category); if let date = entry.date { Label(date.formatted(date: .complete, time: .shortened), systemImage: "calendar") }; if let end = entry.endDate { Label("Fine: \(end.formatted(date: .omitted, time: .shortened))", systemImage: "clock") }; if !entry.notes.isEmpty { Text(entry.notes).foregroundStyle(palette.secondary) }; if entry.reminderEnabled { Label("Notifica \(entry.reminderHours) ore prima", systemImage: "bell") }; Spacer(); Button("Modifica", action: edit).buttonStyle(.borderedProminent); Button("Elimina impegno", role: .destructive, action: delete) }.padding(22).frame(maxWidth: .infinity, alignment: .leading).background(palette.background.ignoresSafeArea()).toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fine") { dismiss() } } } }.tint(palette.gold) }
+}
+
+struct CategoryEditor: View {
+    @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let category: AppCategory?; let palette: Palette
+    @State private var name = ""; @State private var hex = "D6A64B"; private let colors = ["3988DB","42A878","A875C9","D6A64B","E56A63","8B929B","D98AA7","4FA6A0"]
+    var body: some View { NavigationStack { Form { TextField("Nome categoria", text: $name); Section("Colore") { LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) { ForEach(colors, id: \.self) { c in Button { hex = c } label: { Circle().fill(Color(hex: c)).frame(width: 38, height: 38).overlay(Circle().stroke(hex == c ? palette.primary : .clear, lineWidth: 3)) } } }.padding(.vertical, 8) } }.navigationTitle(category == nil ? "Nuova categoria" : "Modifica categoria").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annulla") { dismiss() } }; ToolbarItem(placement: .confirmationAction) { Button("Salva") { save() }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty) } }.onAppear { if let c = category { name = c.name; hex = c.hex } } }.tint(palette.gold) }
+    private func save() { if let c = category, let i = store.categories.firstIndex(where: { $0.id == c.id }) { store.categories[i].name = name; store.categories[i].hex = hex } else { store.categories.append(AppCategory(name: name, hex: hex)) }; dismiss() }
+}
+struct ExpiredView: View {
+    @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let palette: Palette; let select: (CalendarEntry) -> Void
+    private var items: [CalendarEntry] { store.entries.filter { ($0.date ?? .distantFuture) < Calendar.current.startOfDay(for: Date()) }.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) } }
+    var body: some View { NavigationStack { List(items) { e in Button { select(e); dismiss() } label: { EntryRow(entry: e, category: store.category(e), p: palette) }.listRowBackground(palette.background) }.scrollContentBackground(.hidden).background(palette.background).navigationTitle("Eventi scaduti").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fine") { dismiss() } } } } }
+}
+struct SearchView: View {
+    @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let palette: Palette; let select: (CalendarEntry) -> Void; @State private var query = ""
+    private var items: [CalendarEntry] { store.entries.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.notes.localizedCaseInsensitiveContains(query) } }
+    var body: some View { NavigationStack { List(items) { e in Button { select(e); dismiss() } label: { EntryRow(entry: e, category: store.category(e), p: palette) }.listRowBackground(palette.background) }.searchable(text: $query, prompt: "Cerca eventi e promemoria").scrollContentBackground(.hidden).background(palette.background).navigationTitle("Cerca").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fine") { dismiss() } } } } }
+}
+
+struct Palette {
+    let dark: Bool
+    var background: Color { Color(hex: dark ? "090A0C" : "EFE6D6") }; var card: Color { Color(hex: dark ? "17191D" : "F8F2E8") }; var control: Color { Color(hex: dark ? "292B30" : "E5D8C1") }; var chip: Color { Color(hex: dark ? "303237" : "E9DDC9") }; var primary: Color { Color(hex: dark ? "F5F1EA" : "3D3328") }; var secondary: Color { Color(hex: dark ? "A7A39C" : "817463") }; var gold: Color { Color(hex: dark ? "D7B66E" : "A27B39") }; var selectedText: Color { Color(hex: "211A10") }; var border: Color { Color(hex: dark ? "35373B" : "D8CBB7") }
+}
+extension Color { init(hex: String) { let v = UInt64(hex, radix: 16) ?? 0x888888; self.init(.sRGB, red: Double((v >> 16) & 255)/255, green: Double((v >> 8) & 255)/255, blue: Double(v & 255)/255, opacity: 1) } }
+func monthTitle(_ date: Date) -> String { let f = DateFormatter(); f.locale = Locale(identifier: "it_IT"); f.dateFormat = "LLLL yyyy"; return f.string(from: date).capitalized }
+func monthDates(_ month: Date) -> [Date?] { let c = Calendar.current; guard let interval = c.dateInterval(of: .month, for: month), let range = c.range(of: .day, in: .month, for: month) else { return [] }; let offset = (c.component(.weekday, from: interval.start) + 5) % 7; var dates: [Date?] = Array(repeating: nil, count: offset); for day in range { dates.append(c.date(byAdding: .day, value: day - 1, to: interval.start)) }; while dates.count % 7 != 0 { dates.append(nil) }; return dates }
