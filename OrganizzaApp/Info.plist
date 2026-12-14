@@ -18,12 +18,10 @@
     <string>1</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
-    <key>NSCalendarsFullAccessUsageDescription</key>
-    <string>Organizza importa gli eventi del Calendario Apple per mostrarli nella tua agenda personale.</string>
     <key>NSRemindersFullAccessUsageDescription</key>
     <string>Organizza importa i promemoria Apple per visualizzarli insieme agli altri impegni.</string>
     <key>NSContactsUsageDescription</key>
-    <string>Organizza legge i compleanni dei contatti per mostrarli nel calendario e ripeterli ogni anno.</string>
+    <string>Organizza legge le date di compleanno dei contatti per inserirle nel calendario come ricorrenze annuali.</string>
     <key>UILaunchScreen</key>
     <dict/>
     <key>UISupportedInterfaceOrientations</key>
