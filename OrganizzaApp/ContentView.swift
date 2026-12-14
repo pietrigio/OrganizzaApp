@@ -133,7 +133,7 @@ struct ContentView: View {
 
     private var monthGrid: some View {
         VStack(spacing: 5) {
-            HStack { ForEach(Array(["L","M","M","G","V","S","D"].enumerated()), id: \.offset) { _, day in Text(day).font(.caption.bold()).foregroundStyle(p.secondary).frame(maxWidth: .infinity) } }.padding(.vertical, 8)
+            HStack { ForEach(0..<7, id: \.self) { index in Text(["L","M","M","G","V","S","D"][index]).font(.caption.bold()).foregroundStyle(p.secondary).frame(maxWidth: .infinity) } }.padding(.vertical, 8)
             let dates = monthDates(month)
             VStack(spacing: 5) {
                 ForEach(0..<((dates.count + 6) / 7), id: \.self) { weekIndex in
