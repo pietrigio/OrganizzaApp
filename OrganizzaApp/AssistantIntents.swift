@@ -211,8 +211,8 @@ struct CreateCalendarEntryIntent: AppIntent {
     var startDate: Date?
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Aggiungi l'impegno \\(\\.$titleText)") {
-            \\.$startDate
+        Summary("Aggiungi l'impegno \(\.$titleText)") {
+            \.$startDate
         }
     }
 
@@ -236,11 +236,11 @@ struct CreateCalendarEntryIntent: AppIntent {
             )
             store.add(item)
             if let startDate {
-                return "Ho aggiunto \\(cleanTitle) in Organizza per \\(startDate.formatted(date: .complete, time: .shortened))."
+                return "Ho aggiunto \(cleanTitle) in Organizza per \(startDate.formatted(date: .complete, time: .shortened))."
             }
-            return "Ho aggiunto \\(cleanTitle) in Organizza senza data."
+            return "Ho aggiunto \(cleanTitle) in Organizza senza data."
         }
-        return .result(dialog: message)
+        return .result(dialog: "\(message)")
     }
 }
 
