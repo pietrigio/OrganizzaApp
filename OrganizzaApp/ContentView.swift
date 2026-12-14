@@ -80,6 +80,9 @@ struct ContentView: View {
         Group { isHome ? AnyView(home) : AnyView(calendarScreen) }
             .tint(p.gold)
             .onAppear { UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in } }
+            .onChange(of: selectedDate) { _, newValue in
+                month = Calendar.current.dateInterval(of: .month, for: newValue)?.start ?? newValue
+            }
             .sheet(isPresented: $showEditor) { EntryEditor(store: store, entry: editing, defaultDate: selectedDate, palette: p) }
             .sheet(item: $detail) { item in EntryDetail(entry: item, category: store.category(item), palette: p, edit: { editing = item; detail = nil; showEditor = true }, delete: { store.delete(item); detail = nil }) }
             .sheet(isPresented: $showCategory) { CategoryEditor(store: store, category: editingCategory, palette: p) }
@@ -257,7 +260,7 @@ struct MonthCell: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Button { selected = date } label: { Text(date.formatted(.dateTime.day())).font(.system(size: 14, weight: Calendar.current.isDate(date, inSameDayAs: selected) ? .heavy : .semibold)).foregroundStyle(Calendar.current.isDate(date, inSameDayAs: selected) ? p.selectedText : p.primary).frame(width: 26, height: 26).background(Calendar.current.isDate(date, inSameDayAs: selected) ? p.gold : .clear, in: Circle()).frame(maxWidth: .infinity) }.buttonStyle(.plain)
-            ForEach(entries.prefix(3)) { e in Button { onEntry(e) } label: { EventChip(entry: e, category: store.category(e), p: p) }.buttonStyle(.plain) }
+            ForEach(entries.prefix(3)) { e in Button { onEntry(e) } label: { EventChip(entry: e, category: store.category(e), p: p, date: date) }.buttonStyle(.plain) }
             if entries.count > 3 { Text("+\(entries.count - 3)").font(.system(size: 9, weight: .bold)).foregroundStyle(p.secondary).padding(.leading, 3) }
             Spacer(minLength: 0)
         }.frame(maxWidth: .infinity, alignment: .top).padding(.vertical, 2)
@@ -265,8 +268,37 @@ struct MonthCell: View {
 }
 
 struct EventChip: View {
-    let entry: CalendarEntry; let category: AppCategory; let p: Palette
-    var body: some View { HStack(spacing: 3) { Circle().stroke(Color(hex: category.hex), lineWidth: 2).frame(width: 8, height: 8); Text(entry.title).font(.system(size: 9, weight: .semibold)).lineLimit(1) }.foregroundStyle(p.primary).padding(.horizontal, 4).padding(.vertical, 3).frame(maxWidth: .infinity, alignment: .leading).background(p.chip, in: RoundedRectangle(cornerRadius: 5)) }
+    let entry: CalendarEntry
+    let category: AppCategory
+    let p: Palette
+    var date: Date? = nil
+
+    private var isStart: Bool {
+        guard let date, let start = entry.date else { return true }
+        return Calendar.current.isDate(date, inSameDayAs: start)
+    }
+    private var isEnd: Bool {
+        guard let date, let finish = entry.endDate ?? entry.date else { return true }
+        return Calendar.current.isDate(date, inSameDayAs: finish)
+    }
+    var body: some View {
+        HStack(spacing: 3) {
+            if isStart { Circle().fill(Color(hex: category.hex)).frame(width: 5, height: 5) }
+            if isStart { Text(entry.title).font(.system(size: 9, weight: .semibold)).lineLimit(1) }
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(p.primary)
+        .padding(.horizontal, isStart ? 4 : 0)
+        .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(hex: category.hex).opacity(0.30))
+        .clipShape(UnevenRoundedRectangle(cornerRadii: .init(
+            topLeading: isStart ? 5 : 0,
+            bottomLeading: isStart ? 5 : 0,
+            bottomTrailing: isEnd ? 5 : 0,
+            topTrailing: isEnd ? 5 : 0
+        )))
+    }
 }
 struct CategoryPill: View { let category: AppCategory; var body: some View { Text(category.name).font(.system(size: 9, weight: .semibold)).padding(.horizontal, 7).padding(.vertical, 3).background(Color(hex: category.hex).opacity(0.17), in: Capsule()).foregroundStyle(Color(hex: category.hex)) } }
 struct EntryRow: View { let entry: CalendarEntry; let category: AppCategory; let p: Palette
