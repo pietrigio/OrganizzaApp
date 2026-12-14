@@ -201,18 +201,15 @@ private enum OrganizzaIntentSupport {
 
 struct CreateCalendarEntryIntent: AppIntent {
     static var openAppWhenRun: Bool = true
-    static var title: LocalizedStringResource = "Aggiungi impegno"
-    static var description = IntentDescription("Aggiunge un impegno a Organizza. Puoi indicare titolo e data; se non indichi una data, l'impegno viene salvato senza data.")
+    static var title: LocalizedStringResource = "Aggiungi impegno senza data"
+    static var description = IntentDescription("Aggiunge un impegno senza data a Organizza.")
 
     @Parameter(title: "Titolo")
     var titleText: String
 
-    @Parameter(title: "Data e ora", description: "Lascia vuoto per salvare l'impegno senza data.")
-    var startDate: Date?
-
     static var parameterSummary: some ParameterSummary {
-        Summary("Aggiungi l'impegno \(\.$titleText)") {
-            \.$startDate
+        Summary("Aggiungi un impegno") {
+            \.$titleText
         }
     }
 
@@ -221,7 +218,48 @@ struct CreateCalendarEntryIntent: AppIntent {
         guard !cleanTitle.isEmpty else {
             return .result(dialog: "Dimmi il titolo dell'impegno da aggiungere.")
         }
+        let message = await MainActor.run { () -> String in
+            let store = CalendarStore.shared
+            let categoryID = OrganizzaIntentSupport.categoryID(named: "Promemoria", store: store)
+            let item = CalendarEntry(
+                title: cleanTitle,
+                categoryID: categoryID,
+                date: nil,
+                endDate: nil,
+                notes: "",
+                reminderEnabled: false,
+                reminderHours: 24
+            )
+            store.add(item)
+            return "Ho aggiunto \(cleanTitle) in Organizza senza data."
+        }
+        return .result(dialog: "\(message)")
+    }
+}
 
+struct CreateDatedCalendarEntryIntent: AppIntent {
+    static var openAppWhenRun: Bool = true
+    static var title: LocalizedStringResource = "Aggiungi impegno con data"
+    static var description = IntentDescription("Crea un impegno in Organizza con data e ora.")
+
+    @Parameter(title: "Titolo")
+    var titleText: String
+
+    @Parameter(title: "Data e ora")
+    var startDate: Date
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Pianifica un impegno") {
+            \.$titleText
+            \.$startDate
+        }
+    }
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let cleanTitle = titleText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else {
+            return .result(dialog: "Dimmi il titolo dell'impegno.")
+        }
         let message = await MainActor.run { () -> String in
             let store = CalendarStore.shared
             let categoryID = OrganizzaIntentSupport.categoryID(named: "Promemoria", store: store)
@@ -229,20 +267,18 @@ struct CreateCalendarEntryIntent: AppIntent {
                 title: cleanTitle,
                 categoryID: categoryID,
                 date: startDate,
-                endDate: startDate?.addingTimeInterval(3600),
+                endDate: startDate.addingTimeInterval(3600),
                 notes: "",
                 reminderEnabled: false,
                 reminderHours: 24
             )
             store.add(item)
-            if let startDate {
-                return "Ho aggiunto \(cleanTitle) in Organizza per \(startDate.formatted(date: .complete, time: .shortened))."
-            }
-            return "Ho aggiunto \(cleanTitle) in Organizza senza data."
+            return "Ho aggiunto \(cleanTitle) in Organizza per \(startDate.formatted(date: .complete, time: .shortened))."
         }
         return .result(dialog: "\(message)")
     }
 }
+
 
 struct FindCalendarEntriesIntent: AppIntent {
     static var openAppWhenRun: Bool = true
@@ -618,6 +654,15 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                     "Crea un evento in \(.applicationName)"
                 ],
                 shortTitle: "Aggiungi impegno",
+                systemImageName: "calendar.badge.plus"
+            )
+            AppShortcut(
+                intent: CreateDatedCalendarEntryIntent(),
+                phrases: [
+                    "Pianifica un impegno in \\(.applicationName)",
+                    "Aggiungi un impegno con data in \\(.applicationName)"
+                ],
+                shortTitle: "Pianifica impegno",
                 systemImageName: "calendar.badge.plus"
             )
             AppShortcut(
