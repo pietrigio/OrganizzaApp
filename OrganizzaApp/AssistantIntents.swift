@@ -656,8 +656,8 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
             AppShortcut(
                 intent: CreateCalendarEntryIntent(),
                 phrases: [
-                    "Aggiungi \(\.$titleText) in \(.applicationName)",
-                    "Crea \(\.$titleText) in \(.applicationName)"
+                    "Aggiungi un impegno in \(.applicationName)",
+                    "Crea un evento in \(.applicationName)"
                 ],
                 shortTitle: "Aggiungi impegno",
                 systemImageName: "calendar.badge.plus"
@@ -665,8 +665,8 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
             AppShortcut(
                 intent: CreateDatedCalendarEntryIntent(),
                 phrases: [
-                    "Pianifica \(\.$titleText) in \(.applicationName)",
-                    "Fissa \(\.$titleText) in \(.applicationName)"
+                    "Pianifica un impegno in \(.applicationName)",
+                    "Aggiungi un impegno con data in \(.applicationName)"
                 ],
                 shortTitle: "Pianifica impegno",
                 systemImageName: "calendar.badge.plus"
