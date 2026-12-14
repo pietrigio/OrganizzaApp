@@ -202,86 +202,45 @@ private enum OrganizzaIntentSupport {
 struct CreateCalendarEntryIntent: AppIntent {
     static var openAppWhenRun: Bool = true
     static var title: LocalizedStringResource = "Aggiungi impegno"
-    static var description = IntentDescription("Crea un nuovo impegno in Organizza, anche con una ripetizione.")
+    static var description = IntentDescription("Aggiunge un impegno a Organizza. Puoi indicare titolo e data; se non indichi una data, l'impegno viene salvato senza data.")
 
-    @Parameter(title: "Titolo dell'impegno")
+    @Parameter(title: "Titolo")
     var titleText: String
 
-    static var parameterSummary: some ParameterSummary {
-        Summary("Aggiungi l'impegno \(\.$titleText)")
-    }
-
-    @Parameter(title: "Data e ora di inizio")
+    @Parameter(title: "Data e ora", description: "Lascia vuoto per salvare l'impegno senza data.")
     var startDate: Date?
 
-    @Parameter(title: "Data e ora di fine")
-    var endDate: Date?
-
-    @Parameter(title: "Categoria")
-    var categoryName: String?
-
-    @Parameter(title: "Note")
-    var notes: String?
-
-    @Parameter(title: "Attiva una notifica", default: false)
-    var reminderEnabled: Bool
-
-    @Parameter(title: "Ore di anticipo", default: 24)
-    var reminderHours: Int
-
-    @Parameter(title: "Ripetizione", default: .mai)
-    var recurrence: OrganizzaRepeat
-
-    @Parameter(title: "Ripeti fino al")
-    var recurrenceEnd: Date?
+    static var parameterSummary: some ParameterSummary {
+        Summary("Aggiungi l'impegno \\(\\.$titleText)") {
+            \\.$startDate
+        }
+    }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let cleanTitle = titleText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty else {
-            return .result(dialog: "Non ho creato l'impegno: manca il titolo.")
+            return .result(dialog: "Dimmi il titolo dell'impegno da aggiungere.")
         }
 
-        let message = await MainActor.run {
+        let message = await MainActor.run { () -> String in
             let store = CalendarStore.shared
-            let categoryID = OrganizzaIntentSupport.categoryID(named: categoryName, store: store)
-            let safeHours = [1, 24, 48, 168].contains(reminderHours) ? reminderHours : 24
-
-            guard let startDate else {
-                guard recurrence == .mai else {
-                    return "Per creare una ripetizione, dimmi anche la data e l'ora di inizio."
-                }
-                let item = CalendarEntry(
-                    title: cleanTitle,
-                    categoryID: categoryID,
-                    date: nil,
-                    endDate: nil,
-                    notes: notes ?? "",
-                    reminderEnabled: reminderEnabled,
-                    reminderHours: safeHours
-                )
-                store.add(item)
-                return "Ho aggiunto \(cleanTitle) senza data."
-            }
-
-            let count = OrganizzaIntentSupport.addOccurrences(
+            let categoryID = OrganizzaIntentSupport.categoryID(named: "Promemoria", store: store)
+            let item = CalendarEntry(
                 title: cleanTitle,
                 categoryID: categoryID,
-                startDate: startDate,
-                endDate: endDate,
-                notes: notes ?? "",
-                reminderEnabled: reminderEnabled,
-                reminderHours: safeHours,
-                recurrence: recurrence,
-                recurrenceEnd: recurrenceEnd,
-                store: store
+                date: startDate,
+                endDate: startDate?.addingTimeInterval(3600),
+                notes: "",
+                reminderEnabled: false,
+                reminderHours: 24
             )
-            let dateText = startDate.formatted(date: .complete, time: .shortened)
-            if count > 1 {
-                return "Ho aggiunto \(cleanTitle): prima occorrenza \(dateText), per un totale di \(count) occorrenze."
+            store.add(item)
+            if let startDate {
+                return "Ho aggiunto \\(cleanTitle) in Organizza per \\(startDate.formatted(date: .complete, time: .shortened))."
             }
-            return "Ho aggiunto \(cleanTitle) per \(dateText)."
+            return "Ho aggiunto \\(cleanTitle) in Organizza senza data."
         }
-        return .result(dialog: "\(message)")
+        return .result(dialog: message)
     }
 }
 
