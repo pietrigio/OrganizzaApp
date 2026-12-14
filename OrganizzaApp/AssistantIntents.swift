@@ -220,12 +220,13 @@ struct CreateCalendarEntryIntent: AppIntent {
         guard !cleanTitle.isEmpty else {
             return .result(dialog: "Non ho aggiunto nulla perché manca il titolo.")
         }
+        let finalTitle = cleanTitle
 
         let message = await MainActor.run { () -> String in
             let store = CalendarStore.shared
             let categoryID = OrganizzaIntentSupport.categoryID(named: "Promemoria", store: store)
             let item = CalendarEntry(
-                title: cleanTitle,
+                title: finalTitle,
                 categoryID: categoryID,
                 date: nil,
                 endDate: nil,
@@ -234,7 +235,7 @@ struct CreateCalendarEntryIntent: AppIntent {
                 reminderHours: 24
             )
             store.add(item)
-            return "Ho aggiunto \(cleanTitle) in Organizza senza data."
+            return "Ho aggiunto \(finalTitle) in Organizza senza data."
         }
         return .result(dialog: "\(message)")
     }
@@ -264,10 +265,8 @@ struct CreateDatedCalendarEntryIntent: AppIntent {
         guard !cleanTitle.isEmpty else {
             return .result(dialog: "Non ho creato l'impegno perché manca il titolo.")
         }
-
-        guard let date = try await $startDate.requestValue("Per quando vuoi fissare \(cleanTitle)?") else {
-            return .result(dialog: "Non ho creato l'impegno perché manca la data.")
-        }
+        let finalTitle = cleanTitle
+        let date = try await $startDate.requestValue("Per quando vuoi fissare \(finalTitle)?")
         let message = await MainActor.run { () -> String in
             let store = CalendarStore.shared
             let categoryID = OrganizzaIntentSupport.categoryID(named: "Promemoria", store: store)
@@ -281,7 +280,7 @@ struct CreateDatedCalendarEntryIntent: AppIntent {
                 reminderHours: 24
             )
             store.add(item)
-            return "Ho aggiunto \(cleanTitle) in Organizza per \(date.formatted(date: .complete, time: .shortened))."
+            return "Ho aggiunto \(finalTitle) in Organizza per \(date.formatted(date: .complete, time: .shortened))."
         }
         return .result(dialog: "\(message)")
     }
