@@ -1,5 +1,6 @@
 import SwiftUI
 import UserNotifications
+import EventKit
 
 struct AppCategory: Identifiable, Codable, Hashable {
     var id = UUID()
@@ -17,6 +18,8 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     var reminderEnabled = false
     var reminderHours = 24
     var completed = false
+    var sourceIdentifier: String? = nil
+    var sourceKind: String? = nil
 }
 
 @MainActor final class CalendarStore: ObservableObject {
@@ -73,6 +76,9 @@ struct ContentView: View {
     @State private var editingCategory: AppCategory?
     @State private var showExpired = false
     @State private var showSearch = false
+    @State private var importingAppleData = false
+    @State private var importMessage = ""
+    @State private var showImportMessage = false
     private var p: Palette { Palette(dark: scheme == .dark) }
     private var visible: [CalendarEntry] { selectedCategories.isEmpty ? store.entries : store.entries.filter { selectedCategories.contains($0.categoryID) } }
 
@@ -88,6 +94,7 @@ struct ContentView: View {
             .sheet(isPresented: $showCategory) { CategoryEditor(store: store, category: editingCategory, palette: p) }
             .sheet(isPresented: $showExpired) { ExpiredView(store: store, palette: p) { detail = $0 } }
             .sheet(isPresented: $showSearch) { SearchView(store: store, palette: p) { detail = $0 } }
+            .alert("Importazione Apple", isPresented: $showImportMessage) { Button("OK", role: .cancel) {} } message: { Text(importMessage) }
     }
 
     private var home: some View {
@@ -113,6 +120,7 @@ struct ContentView: View {
                         VStack(spacing: 2) { Image(systemName: "calendar").font(.title2); Text("Calendario").font(.headline.bold()) }
                     }.buttonStyle(.plain)
                     Spacer()
+                    Button { Task { await importAppleData() } } label: { Image(systemName: importingAppleData ? "hourglass" : "square.and.arrow.down").font(.title2) }.disabled(importingAppleData)
                     Button { showSearch = true } label: { Image(systemName: "magnifyingglass").font(.title2) }
                     Button { editing = nil; showEditor = true } label: { Image(systemName: "plus").font(.title2) }
                 }.foregroundStyle(p.gold).padding(.top, 8)
@@ -275,6 +283,87 @@ struct ContentView: View {
         selectedDate = Calendar.current.date(byAdding: component, value: amount, to: selectedDate) ?? selectedDate
         month = Calendar.current.dateInterval(of: .month, for: selectedDate)?.start ?? selectedDate
     }
+    private func importAppleData() async {
+        guard !importingAppleData else { return }
+        importingAppleData = true
+        defer { importingAppleData = false }
+
+        let eventStore = EKEventStore()
+        var importedEvents = 0
+        var importedReminders = 0
+        var failures: [String] = []
+
+        do {
+            try await eventStore.requestFullAccessToEvents()
+            let start = Calendar.current.date(byAdding: .year, value: -1, to: Date()) ?? Date.distantPast
+            let end = Calendar.current.date(byAdding: .year, value: 5, to: Date()) ?? Date.distantFuture
+            let predicate = eventStore.predicateForEvents(withStart: start, end: end, calendars: nil)
+            let appleEvents = eventStore.events(matching: predicate)
+            let eventCategory = ensureCategory("Calendario Apple", in: &store.categories, color: "4F9DA6")
+            for event in appleEvents {
+                guard let identifier = event.eventIdentifier,
+                      !store.entries.contains(where: { $0.sourceKind == "event" && $0.sourceIdentifier == identifier }) else { continue }
+                let item = CalendarEntry(
+                    title: event.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? event.title! : "Evento senza titolo",
+                    categoryID: eventCategory,
+                    date: event.startDate,
+                    endDate: event.endDate,
+                    notes: event.notes ?? "",
+                    sourceIdentifier: identifier,
+                    sourceKind: "event"
+                )
+                store.entries.append(item)
+                importedEvents += 1
+            }
+        } catch {
+            failures.append("Calendario: accesso non concesso o importazione non riuscita.")
+        }
+
+        do {
+            try await eventStore.requestFullAccessToReminders()
+            let reminders: [EKReminder] = await withCheckedContinuation { continuation in
+                let predicate = eventStore.predicateForReminders(in: nil)
+                eventStore.fetchReminders(matching: predicate) { values in
+                    continuation.resume(returning: values ?? [])
+                }
+            }
+            let reminderCategory = ensureCategory("Promemoria Apple", in: &store.categories, color: "E39A45")
+            for reminder in reminders {
+                let identifier = reminder.calendarItemIdentifier
+                guard !store.entries.contains(where: { $0.sourceKind == "reminder" && $0.sourceIdentifier == identifier }) else { continue }
+                let dueDate = reminder.dueDateComponents.flatMap { Calendar.current.date(from: $0) }
+                let item = CalendarEntry(
+                    title: reminder.title.isEmpty ? "Promemoria senza titolo" : reminder.title,
+                    categoryID: reminderCategory,
+                    date: dueDate,
+                    endDate: dueDate,
+                    notes: reminder.notes ?? "",
+                    completed: reminder.isCompleted,
+                    sourceIdentifier: identifier,
+                    sourceKind: "reminder"
+                )
+                store.entries.append(item)
+                importedReminders += 1
+            }
+        } catch {
+            failures.append("Promemoria: accesso non concesso o importazione non riuscita.")
+        }
+
+        store.persist()
+        var result = "Importati $importedEvents eventi e $importedReminders promemoria. Gli elementi già importati non sono stati duplicati."
+        if !failures.isEmpty { result += "\n" + failures.joined(separator: "\n") }
+        result += "\n\nL'importazione è unidirezionale: le modifiche in Organizza non modificano le app Apple originali."
+        importMessage = result
+        showImportMessage = true
+    }
+
+    private func ensureCategory(_ name: String, in categories: inout [AppCategory], color: String) -> UUID {
+        if let existing = categories.first(where: { $0.name == name }) { return existing.id }
+        let category = AppCategory(name: name, hex: color)
+        categories.append(category)
+        return category.id
+    }
+
     private func resetCalendar() {
         selectedDate = Calendar.current.startOfDay(for: Date())
         month = Calendar.current.dateInterval(of: .month, for: Date())?.start ?? Date()
