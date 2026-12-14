@@ -200,11 +200,16 @@ private enum OrganizzaIntentSupport {
 }
 
 struct CreateCalendarEntryIntent: AppIntent {
+    static var openAppWhenRun: Bool = true
     static var title: LocalizedStringResource = "Aggiungi impegno"
     static var description = IntentDescription("Crea un nuovo impegno in Organizza, anche con una ripetizione.")
 
     @Parameter(title: "Titolo dell'impegno")
     var titleText: String
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Aggiungi l'impegno \\.$titleText")
+    }
 
     @Parameter(title: "Data e ora di inizio")
     var startDate: Date?
@@ -281,6 +286,7 @@ struct CreateCalendarEntryIntent: AppIntent {
 }
 
 struct FindCalendarEntriesIntent: AppIntent {
+    static var openAppWhenRun: Bool = true
     static var title: LocalizedStringResource = "Cerca impegni"
     static var description = IntentDescription("Trova gli impegni in una data oppure cerca un appuntamento per nome.")
 
@@ -289,6 +295,13 @@ struct FindCalendarEntriesIntent: AppIntent {
 
     @Parameter(title: "Nome o parole da cercare")
     var searchTerm: String?
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Cerca gli impegni") {
+            \\.$day
+            \\.$searchTerm
+        }
+    }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let query = searchTerm?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -363,6 +376,7 @@ struct FindCalendarEntriesIntent: AppIntent {
 }
 
 struct UpdateCalendarEntryIntent: AppIntent {
+    static var openAppWhenRun: Bool = true
     static var title: LocalizedStringResource = "Modifica impegno"
     static var description = IntentDescription("Modifica titolo, data, orario, note, categoria o notifiche di un impegno.")
 
@@ -392,6 +406,18 @@ struct UpdateCalendarEntryIntent: AppIntent {
 
     @Parameter(title: "Modifica tutta la serie", default: false)
     var entireSeries: Bool
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Modifica \\(\\.$entry)") {
+            \\.$newTitle
+            \\.$newDate
+            \\.$newEndDate
+            \\.$newNotes
+            \\.$newCategory
+            \\.$newReminderEnabled
+            \\.$newReminderHours
+        }
+    }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         guard newTitle != nil || newDate != nil || newEndDate != nil ||
@@ -496,6 +522,10 @@ struct UpdateCalendarEntryIntent: AppIntent {
 }
 
 struct DeleteCalendarEntryIntent: AppIntent {
+    static var openAppWhenRun: Bool = true
+    static var parameterSummary: some ParameterSummary {
+        Summary("Elimina \\(\\.$entry)")
+    }
     static var title: LocalizedStringResource = "Elimina impegno"
     static var description = IntentDescription("Elimina un impegno da Organizza. Se è ricorrente, elimina tutta la serie.")
 
@@ -543,6 +573,12 @@ struct DeleteCalendarEntryIntent: AppIntent {
 }
 
 struct CompleteCalendarEntryIntent: AppIntent {
+    static var openAppWhenRun: Bool = true
+    static var parameterSummary: some ParameterSummary {
+        Summary("Completa \\(\\.$entry)") {
+            \\.$entireSeries
+        }
+    }
     static var title: LocalizedStringResource = "Completa impegno"
     static var description = IntentDescription("Segna un impegno come completato. Per una serie ricorrente puoi completare tutte le occorrenze.")
 
@@ -606,8 +642,8 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
             AppShortcut(
                 intent: UpdateCalendarEntryIntent(),
                 phrases: [
-                    "Modifica un impegno in \(.applicationName)",
-                    "Sposta un appuntamento con \(.applicationName)"
+                    "Modifica \(\.$entry) in \(.applicationName)",
+                    "Sposta \(\.$entry) con \(.applicationName)"
                 ],
                 shortTitle: "Modifica impegno",
                 systemImageName: "calendar"
@@ -615,8 +651,8 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
             AppShortcut(
                 intent: DeleteCalendarEntryIntent(),
                 phrases: [
-                    "Elimina un impegno in \(.applicationName)",
-                    "Cancella un appuntamento con \(.applicationName)"
+                    "Elimina \(\.$entry) in \(.applicationName)",
+                    "Cancella \(\.$entry) con \(.applicationName)"
                 ],
                 shortTitle: "Elimina impegno",
                 systemImageName: "calendar.badge.minus"
@@ -624,8 +660,8 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
             AppShortcut(
                 intent: CompleteCalendarEntryIntent(),
                 phrases: [
-                    "Completa un impegno in \(.applicationName)",
-                    "Segna un impegno come fatto con \(.applicationName)"
+                    "Completa \(\.$entry) in \(.applicationName)",
+                    "Segna \(\.$entry) come fatto con \(.applicationName)"
                 ],
                 shortTitle: "Completa impegno",
                 systemImageName: "checkmark.circle"
