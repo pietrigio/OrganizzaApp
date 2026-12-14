@@ -109,7 +109,9 @@ struct ContentView: View {
                 HStack {
                     Button { isHome = true } label: { Label("Funzioni", systemImage: "chevron.left").font(.subheadline.bold()) }
                     Spacer()
-                    VStack(spacing: 2) { Image(systemName: "calendar").font(.title2); Text("Calendario").font(.headline.bold()) }
+                    Button { resetCalendar() } label: {
+                        VStack(spacing: 2) { Image(systemName: "calendar").font(.title2); Text("Calendario").font(.headline.bold()) }
+                    }.buttonStyle(.plain)
                     Spacer()
                     Button { showSearch = true } label: { Image(systemName: "magnifyingglass").font(.title2) }
                     Button { editing = nil; showEditor = true } label: { Image(systemName: "plus").font(.title2) }
@@ -122,6 +124,7 @@ struct ContentView: View {
                     Button { movePeriod(1) } label: { Image(systemName: "chevron.right") }
                 }.foregroundStyle(p.primary).padding(.horizontal, 8)
                 if mode == "Mese" { monthGrid } else if mode == "Settimana" { weekView } else { dayView }
+                modePicker
                 categoryStrip
                 lowerPanels
             }.padding(.horizontal, 12).padding(.bottom, 24)
@@ -130,33 +133,43 @@ struct ContentView: View {
 
     private var monthGrid: some View {
         VStack(spacing: 5) {
-            HStack { ForEach(["L","M","M","G","V","S","D"], id: \.self) { Text($0).font(.caption.bold()).foregroundStyle(p.secondary).frame(maxWidth: .infinity) } }.padding(.vertical, 8)
+            HStack { ForEach(Array(["L","M","M","G","V","S","D"].enumerated()), id: \.offset) { _, day in Text(day).font(.caption.bold()).foregroundStyle(p.secondary).frame(maxWidth: .infinity) } }.padding(.vertical, 8)
             let dates = monthDates(month)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 7), spacing: 5) {
-                ForEach(dates.indices, id: \.self) { index in
-                    if let date = dates[index] { MonthCell(date: date, selected: $selectedDate, entries: entries(on: date), store: store, p: p, onEntry: { detail = $0 }).frame(minHeight: 76) }
-                    else { Color.clear.frame(height: 76) }
+            VStack(spacing: 5) {
+                ForEach(0..<((dates.count + 6) / 7), id: \.self) { weekIndex in
+                    let lower = weekIndex * 7
+                    let upper = min(lower + 7, dates.count)
+                    let week = Array(dates[lower..<upper])
+                    MonthWeekRow(dates: week, selected: $selectedDate, entries: visible.filter { $0.date != nil }, store: store, p: p, onEntry: { detail = $0 })
                 }
             }
             HStack {
                 Button("Oggi") { selectedDate = Calendar.current.startOfDay(for: Date()); month = Calendar.current.dateInterval(of: .month, for: Date())?.start ?? Date() }
                 Spacer()
-                Menu {
-                    Picker("Visualizzazione", selection: $mode) {
-                        Text("Mese").tag("Mese")
-                        Text("Settimana").tag("Settimana")
-                        Text("Giorno").tag("Giorno")
-                    }
-                    DatePicker("Vai alla data", selection: $selectedDate, displayedComponents: .date)
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: mode == "Mese" ? "calendar" : mode == "Settimana" ? "rectangle.split.3x1" : "list.bullet")
-                        Text(mode)
-                        Image(systemName: "chevron.down").font(.caption)
-                    }.padding(.horizontal, 13).padding(.vertical, 9).background(p.control, in: Capsule())
-                }
             }.font(.subheadline.bold()).foregroundStyle(p.primary).padding(.horizontal, 8).padding(.vertical, 8)
         }.padding(10).background(p.card, in: RoundedRectangle(cornerRadius: 21)).overlay(RoundedRectangle(cornerRadius: 21).stroke(p.border, lineWidth: 0.8))
+    }
+
+    private var modePicker: some View {
+        Menu {
+            Picker("Visualizzazione", selection: $mode) {
+                Text("Mese").tag("Mese")
+                Text("Settimana").tag("Settimana")
+                Text("Giorno").tag("Giorno")
+            }
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: mode == "Mese" ? "calendar" : mode == "Settimana" ? "rectangle.split.3x1" : "list.bullet")
+                Text(mode)
+                Image(systemName: "chevron.down").font(.caption)
+            }
+            .font(.subheadline.bold())
+            .foregroundStyle(p.primary)
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(p.control, in: Capsule())
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.horizontal, 8)
     }
 
     private var weekView: some View {
@@ -186,12 +199,21 @@ struct ContentView: View {
         ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) {
             ForEach(store.categories) { c in
                 let active = selectedCategories.contains(c.id)
-                Button { if active { selectedCategories.remove(c.id) } else { selectedCategories.insert(c.id) } } label: {
-                    HStack(spacing: 6) { Circle().fill(Color(hex: c.hex)).frame(width: 8, height: 8); Text(c.name).font(.caption.bold()) }
-                        .padding(.horizontal, 11).padding(.vertical, 9).background(Color(hex: c.hex).opacity(active ? 0.27 : 0.12), in: Capsule()).overlay(Capsule().stroke(Color(hex: c.hex).opacity(0.65), lineWidth: 1))
-                }.buttonStyle(.plain).foregroundStyle(p.primary)
-                    .onLongPressGesture { editingCategory = c; showCategory = true }
-                    .contextMenu { Button("Modifica") { editingCategory = c; showCategory = true }; Button("Elimina", role: .destructive) { store.categories.removeAll { $0.id == c.id }; selectedCategories.remove(c.id) } }
+                HStack(spacing: 5) {
+                    Button { if active { selectedCategories.remove(c.id) } else { selectedCategories.insert(c.id) } } label: {
+                        HStack(spacing: 6) { Circle().fill(Color(hex: c.hex)).frame(width: 8, height: 8); Text(c.name).font(.caption.bold()) }
+                            .padding(.leading, 11).padding(.vertical, 9)
+                    }.buttonStyle(.plain).foregroundStyle(p.primary)
+                    Button { editingCategory = c; showCategory = true } label: {
+                        Image(systemName: "pencil").font(.system(size: 10, weight: .bold)).padding(.trailing, 9).padding(.vertical, 9)
+                    }.buttonStyle(.plain).foregroundStyle(p.primary.opacity(0.8))
+                }
+                .background(Color(hex: c.hex).opacity(active ? 0.27 : 0.12), in: Capsule())
+                .overlay(Capsule().stroke(Color(hex: c.hex).opacity(0.65), lineWidth: 1))
+                .contextMenu {
+                    Button("Modifica") { editingCategory = c; showCategory = true }
+                    Button("Elimina", role: .destructive) { store.categories.removeAll { $0.id == c.id }; selectedCategories.remove(c.id) }
+                }
             }
             Button { editingCategory = nil; showCategory = true } label: { Image(systemName: "plus").frame(width: 37, height: 37).background(p.card, in: Circle()).overlay(Circle().stroke(p.gold, lineWidth: 1)) }
         } }.foregroundStyle(p.gold)
@@ -227,7 +249,7 @@ struct ContentView: View {
         return visible.filter { item in
             guard let startDate = item.date else { return false }
             let deadline = item.endDate ?? startDate
-            return deadline >= now && deadline < end && !item.completed
+            return startDate < end && deadline >= now && !item.completed
         }.sorted { ($0.endDate ?? $0.date ?? .distantFuture) < ($1.endDate ?? $1.date ?? .distantFuture) }
     }
     private func entries(on date: Date) -> [CalendarEntry] {
@@ -253,17 +275,108 @@ struct ContentView: View {
         selectedDate = Calendar.current.date(byAdding: component, value: amount, to: selectedDate) ?? selectedDate
         month = Calendar.current.dateInterval(of: .month, for: selectedDate)?.start ?? selectedDate
     }
+    private func resetCalendar() {
+        selectedDate = Calendar.current.startOfDay(for: Date())
+        month = Calendar.current.dateInterval(of: .month, for: Date())?.start ?? Date()
+        mode = "Mese"
+        selectedCategories.removeAll()
+    }
 }
 
-struct MonthCell: View {
-    let date: Date; @Binding var selected: Date; let entries: [CalendarEntry]; @ObservedObject var store: CalendarStore; let p: Palette; let onEntry: (CalendarEntry) -> Void
+private struct MonthEventSegment: Identifiable {
+    let entry: CalendarEntry
+    let startColumn: Int
+    let endColumn: Int
+    let lane: Int
+    let beginsHere: Bool
+    let endsHere: Bool
+    var id: UUID { entry.id }
+}
+
+struct MonthWeekRow: View {
+    let dates: [Date?]
+    @Binding var selected: Date
+    let entries: [CalendarEntry]
+    @ObservedObject var store: CalendarStore
+    let p: Palette
+    let onEntry: (CalendarEntry) -> Void
+
+    private var firstDate: Date { dates.compactMap { $0 }.first ?? Date() }
+    private var weekStart: Date {
+        let firstIndex = dates.firstIndex(where: { $0 != nil }) ?? 0
+        return Calendar.current.date(byAdding: .day, value: -firstIndex, to: firstDate) ?? firstDate
+    }
+    private var segments: [MonthEventSegment] {
+        let cal = Calendar.current
+        let weekEnd = cal.date(byAdding: .day, value: 6, to: weekStart) ?? weekStart
+        let candidates = entries.compactMap { entry -> (CalendarEntry, Int, Int, Bool, Bool)? in
+            guard let rawStart = entry.date else { return nil }
+            let rawEnd = entry.endDate ?? rawStart
+            let start = cal.startOfDay(for: rawStart)
+            let end = cal.startOfDay(for: rawEnd)
+            guard start <= weekEnd && end >= weekStart else { return nil }
+            let startColumn = max(0, cal.dateComponents([.day], from: weekStart, to: start).day ?? 0)
+            let endColumn = min(6, cal.dateComponents([.day], from: weekStart, to: end).day ?? 6)
+            return (entry, startColumn, endColumn, start >= weekStart, end <= weekEnd)
+        }.sorted { $0.1 == $1.1 ? $0.2 > $1.2 : $0.1 < $1.1 }
+        var laneEnds: [Int] = []
+        var result: [MonthEventSegment] = []
+        for candidate in candidates {
+            let lane = laneEnds.firstIndex(where: { $0 < candidate.1 }) ?? laneEnds.count
+            if lane == laneEnds.count { laneEnds.append(candidate.2) } else { laneEnds[lane] = candidate.2 }
+            result.append(MonthEventSegment(entry: candidate.0, startColumn: candidate.1, endColumn: candidate.2, lane: lane, beginsHere: candidate.3, endsHere: candidate.4))
+        }
+        return result.sorted { $0.lane == $1.lane ? $0.startColumn < $1.startColumn : $0.lane < $1.lane }
+    }
+    private var laneCount: Int { (segments.map(\.lane).max() ?? -1) + 1 }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Button { selected = date } label: { Text(date.formatted(.dateTime.day())).font(.system(size: 14, weight: Calendar.current.isDate(date, inSameDayAs: selected) ? .heavy : .semibold)).foregroundStyle(Calendar.current.isDate(date, inSameDayAs: selected) ? p.selectedText : p.primary).frame(width: 26, height: 26).background(Calendar.current.isDate(date, inSameDayAs: selected) ? p.gold : .clear, in: Circle()).frame(maxWidth: .infinity) }.buttonStyle(.plain)
-            ForEach(entries.prefix(3)) { e in Button { onEntry(e) } label: { EventChip(entry: e, category: store.category(e), p: p, date: date) }.buttonStyle(.plain) }
-            if entries.count > 3 { Text("+\(entries.count - 3)").font(.system(size: 9, weight: .bold)).foregroundStyle(p.secondary).padding(.leading, 3) }
-            Spacer(minLength: 0)
-        }.frame(maxWidth: .infinity, alignment: .top).padding(.vertical, 2)
+        VStack(spacing: 3) {
+            HStack(spacing: 0) {
+                ForEach(0..<7, id: \.self) { index in
+                    Group {
+                        if index < dates.count, let date = dates[index] {
+                            Button { selected = date } label: {
+                                Text(date.formatted(.dateTime.day()))
+                                    .font(.system(size: 14, weight: Calendar.current.isDate(date, inSameDayAs: selected) ? .heavy : .semibold))
+                                    .foregroundStyle(Calendar.current.isDate(date, inSameDayAs: selected) ? p.selectedText : p.primary)
+                                    .frame(width: 27, height: 27)
+                                    .background(Calendar.current.isDate(date, inSameDayAs: selected) ? p.gold : .clear, in: Circle())
+                                    .frame(maxWidth: .infinity)
+                            }.buttonStyle(.plain)
+                        } else { Color.clear.frame(maxWidth: .infinity).frame(height: 27) }
+                    }.frame(maxWidth: .infinity)
+                }
+            }
+            ForEach(0..<laneCount, id: \.self) { lane in
+                GeometryReader { geometry in
+                    let segmentWidth = geometry.size.width / 7
+                    ForEach(segments.filter { $0.lane == lane }) { segment in
+                        Button { onEntry(segment.entry) } label: {
+                            HStack(spacing: 3) {
+                                if segment.beginsHere { Circle().fill(Color(hex: store.category(segment.entry).hex)).frame(width: 5, height: 5) }
+                                Text(segment.entry.title).font(.system(size: 9, weight: .semibold)).lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .foregroundStyle(p.primary)
+                            .padding(.horizontal, segment.beginsHere ? 4 : 3)
+                            .frame(width: segmentWidth * CGFloat(segment.endColumn - segment.startColumn + 1), height: 18, alignment: .leading)
+                            .background(Color(hex: store.category(segment.entry).hex).opacity(0.32))
+                            .clipShape(UnevenRoundedRectangle(cornerRadii: .init(
+                                topLeading: segment.beginsHere ? 5 : 0,
+                                bottomLeading: segment.beginsHere ? 5 : 0,
+                                bottomTrailing: segment.endsHere ? 5 : 0,
+                                topTrailing: segment.endsHere ? 5 : 0
+                            )))
+                        }
+                        .buttonStyle(.plain)
+                        .offset(x: segmentWidth * CGFloat(segment.startColumn))
+                    }
+                }.frame(height: 18)
+            }
+            if laneCount == 0 { Color.clear.frame(height: 22) }
+        }
+        .frame(minHeight: CGFloat(54 + max(laneCount, 1) * 21))
     }
 }
 
