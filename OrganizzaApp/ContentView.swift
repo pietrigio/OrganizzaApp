@@ -26,6 +26,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     var recurrenceFrequency: String? = nil
     var recurrenceEnd: Date? = nil
     var needsReview: Bool? = nil
+    var sourceTitle: String? = nil
 }
 
 @MainActor final class CalendarStore: ObservableObject {
@@ -40,9 +41,15 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         if let data = d.data(forKey: categoryKey), let value = try? JSONDecoder().decode([AppCategory].self, from: data) {
             categories = value
         } else {
-            categories = [AppCategory(name: "Università", hex: "3988DB"), AppCategory(name: "Viaggi", hex: "D6A64B"), AppCategory(name: "Svago", hex: "A875C9"), AppCategory(name: "Lavoro", hex: "42A878"), AppCategory(name: "Promemoria", hex: "E56A63"), AppCategory(name: "Personale", hex: "8B929B"), AppCategory(name: "Compleanni", hex: "D98AA7")]
+            categories = [AppCategory(name: "Predefinito", hex: "8B929B"), AppCategory(name: "Università", hex: "3988DB"), AppCategory(name: "Viaggi", hex: "D6A64B"), AppCategory(name: "Svago", hex: "A875C9"), AppCategory(name: "Lavoro", hex: "42A878"), AppCategory(name: "Promemoria", hex: "E56A63"), AppCategory(name: "Personale", hex: "8B929B"), AppCategory(name: "Compleanni", hex: "D98AA7")]
         }
         if let data = d.data(forKey: entryKey), let value = try? JSONDecoder().decode([CalendarEntry].self, from: data) { entries = value } else { entries = [] }
+    }
+    func ensureDefaultCategory() -> UUID {
+        if let existing = categories.first(where: { $0.name == "Predefinito" }) { return existing.id }
+        let category = AppCategory(name: "Predefinito", hex: "8B929B")
+        categories.insert(category, at: 0)
+        return category.id
     }
     func persist() {
         if let data = try? JSONEncoder().encode(categories) { UserDefaults.standard.set(data, forKey: categoryKey) }
@@ -226,7 +233,7 @@ struct ContentView: View {
                         }
                     }
 
-                    Button { resetCalendar() } label: {
+                    Button { resetCalendar(); Task { await importAppleData() } } label: {
                         VStack(spacing: 2) {
                             Image(systemName: "calendar").font(.title2)
                             Text("Calendario").font(.headline.bold())
@@ -337,7 +344,7 @@ struct ContentView: View {
                 .overlay(Capsule().stroke(Color(hex: c.hex).opacity(0.65), lineWidth: 1))
                 .contextMenu {
                     Button("Modifica") { categoryEditorRequest = CategoryEditorRequest(category: c) }
-                    Button("Elimina", role: .destructive) { store.categories.removeAll { $0.id == c.id }; selectedCategories.remove(c.id) }
+                    Button("Elimina", role: .destructive) { let fallback = store.ensureDefaultCategory(); for index in store.entries.indices where store.entries[index].categoryID == c.id { store.entries[index].categoryID = fallback }; store.categories.removeAll { $0.id == c.id }; selectedCategories.remove(c.id) }
                 }
             }
             Button { categoryEditorRequest = CategoryEditorRequest(category: nil) } label: {
@@ -491,9 +498,12 @@ struct ContentView: View {
             let imported = events.map { event -> CalendarEntry in
                 let identifier = event.eventIdentifier ?? event.calendarItemIdentifier
                 let old = previous[identifier]
+                let incomingTitle = event.title?.isEmpty == false ? event.title! : "Evento senza titolo"
+                let titleWasCustomized = old.map { $0.sourceTitle != nil && $0.title != $0.sourceTitle } ?? false
+                let sourceChanged = old == nil || old?.sourceTitle != incomingTitle || old?.date != event.startDate || old?.endDate != event.endDate
                 return CalendarEntry(
                     id: old?.id ?? UUID(),
-                    title: event.title?.isEmpty == false ? event.title! : "Evento senza titolo",
+                    title: titleWasCustomized ? (old?.title ?? incomingTitle) : incomingTitle,
                     categoryID: old?.categoryID ?? eventCategory,
                     date: event.startDate,
                     endDate: event.endDate,
@@ -503,7 +513,8 @@ struct ContentView: View {
                     completed: false,
                     sourceIdentifier: identifier,
                     sourceKind: "event",
-                    needsReview: old?.needsReview ?? true
+                    needsReview: sourceChanged ? true : (old?.needsReview ?? false),
+                    sourceTitle: incomingTitle
                 )
             }
             store.entries.removeAll { $0.sourceKind == "event" }
@@ -522,7 +533,7 @@ struct ContentView: View {
                 }
             }
 
-            let reminderCategory = ensureCategory("Promemoria Apple", in: &store.categories, color: "E39A45")
+            let reminderCategory = ensureCategory("Promemoria", in: &store.categories, color: "E39A45")
             let previous = Dictionary(
                 store.entries.filter { $0.sourceKind == "reminder" }.compactMap { item in
                     item.sourceIdentifier.map { ($0, item) }
@@ -534,9 +545,12 @@ struct ContentView: View {
                 let identifier = reminder.calendarItemIdentifier
                 let old = previous[identifier]
                 let dueDate = reminder.dueDateComponents.flatMap { Calendar.current.date(from: $0) }
+                let incomingTitle = reminder.title.isEmpty ? "Promemoria senza titolo" : reminder.title
+                let titleWasCustomized = old.map { $0.sourceTitle != nil && $0.title != $0.sourceTitle } ?? false
+                let sourceChanged = old == nil || old?.sourceTitle != incomingTitle || old?.date != dueDate || old?.completed != reminder.isCompleted
                 return CalendarEntry(
                     id: old?.id ?? UUID(),
-                    title: reminder.title.isEmpty ? "Promemoria senza titolo" : reminder.title,
+                    title: titleWasCustomized ? (old?.title ?? incomingTitle) : incomingTitle,
                     categoryID: old?.categoryID ?? reminderCategory,
                     date: dueDate,
                     endDate: dueDate,
@@ -546,7 +560,8 @@ struct ContentView: View {
                     completed: reminder.isCompleted,
                     sourceIdentifier: identifier,
                     sourceKind: "reminder",
-                    needsReview: old?.needsReview ?? true
+                    needsReview: sourceChanged ? true : (old?.needsReview ?? false),
+                    sourceTitle: incomingTitle
                 )
             }
 
@@ -860,7 +875,7 @@ struct ImportReviewView: View {
 
 struct EntryEditor: View {
     @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let entry: CalendarEntry?; let defaultDate: Date; let editEntireSeries: Bool; let palette: Palette
-    @State private var title = ""; @State private var categoryID: UUID?; @State private var hasDate = true; @State private var date = Date(); @State private var endDate = Date().addingTimeInterval(3600); @State private var notes = ""; @State private var notify = false; @State private var hours = 24
+    @State private var title = ""; @State private var categoryID: UUID?; @State private var hasDate = true; @State private var date = Date(); @State private var endDate = Date().addingTimeInterval(3600); @State private var notes = ""; @State private var notify = true; @State private var hours = 24
     @State private var recurrence = "Mai"
     @State private var recurrenceEnd = Calendar.current.date(byAdding: .year, value: 1, to: Date()) ?? Date()
     var body: some View { NavigationStack { Form {
@@ -931,7 +946,8 @@ struct EntryEditor: View {
                 recurrenceEnd: entry.recurrenceEnd,
                 sourceIdentifier: entry.sourceIdentifier,
                 sourceKind: entry.sourceKind,
-                needsReview: false
+                needsReview: false,
+                sourceTitle: entry.sourceTitle
             )
             store.update(updated)
             dismiss()
@@ -959,7 +975,8 @@ struct EntryEditor: View {
             recurrenceEnd: recurrence == "Mai" ? nil : recurrenceEnd,
             sourceIdentifier: entry?.sourceIdentifier,
             sourceKind: entry?.sourceKind,
-            needsReview: false
+            needsReview: false,
+            sourceTitle: entry?.sourceTitle
         )
 
         guard hasDate, recurrence != "Mai", let groupID else {
