@@ -489,10 +489,14 @@ struct DeleteCalendarEntryIntent: AppIntent {
             return .result(dialog: "\(details.0)")
         }
 
-        try await requestConfirmation(
-            actionName: .custom(acceptLabel: "Elimina", acceptAlternatives: [], denyLabel: "Annulla", denyAlternatives: [], destructive: true),
-            dialog: "Vuoi eliminare \(details.0)\(details.1 ? " e tutte le sue ripetizioni" : "")?"
-        )
+        if #available(iOS 18.0, *) {
+            try await requestConfirmation(
+                actionName: .custom(acceptLabel: "Elimina", acceptAlternatives: [], denyLabel: "Annulla", denyAlternatives: [], destructive: true),
+                dialog: "Vuoi eliminare \(details.0)\(details.1 ? " e tutte le sue ripetizioni" : "")?"
+            )
+        } else {
+            try await requestConfirmation()
+        }
 
         let result = await MainActor.run { () -> String in
             let store = CalendarStore.shared
@@ -550,7 +554,7 @@ struct CompleteCalendarEntryIntent: AppIntent {
 
 struct OrganizzaShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
-        [
+
             AppShortcut(
                 intent: CreateCalendarEntryIntent(),
                 phrases: [
@@ -560,7 +564,7 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                 ],
                 shortTitle: "Aggiungi impegno",
                 systemImageName: "calendar.badge.plus"
-            ),
+            )
             AppShortcut(
                 intent: FindCalendarEntriesIntent(),
                 phrases: [
@@ -571,7 +575,7 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                 ],
                 shortTitle: "Cerca impegni",
                 systemImageName: "magnifyingglass"
-            ),
+            )
             AppShortcut(
                 intent: UpdateCalendarEntryIntent(),
                 phrases: [
@@ -582,7 +586,7 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                 ],
                 shortTitle: "Modifica impegno",
                 systemImageName: "calendar"
-            ),
+            )
             AppShortcut(
                 intent: DeleteCalendarEntryIntent(),
                 phrases: [
@@ -592,7 +596,7 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                 ],
                 shortTitle: "Elimina impegno",
                 systemImageName: "calendar.badge.minus"
-            ),
+            )
             AppShortcut(
                 intent: CompleteCalendarEntryIntent(),
                 phrases: [
@@ -603,6 +607,6 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                 shortTitle: "Completa impegno",
                 systemImageName: "checkmark.circle"
             )
-        ]
+
     }
 }
