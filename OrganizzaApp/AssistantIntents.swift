@@ -384,7 +384,7 @@ struct FindSpecificEntryIntent: AppIntent {
     var entry: CalendarEntryEntity
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Quando ho \\(\\.$entry)?")
+        Summary("Quando ho \(\.$entry)?")
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -394,15 +394,15 @@ struct FindSpecificEntryIntent: AppIntent {
                 return "Non trovo più questo impegno in Organizza."
             }
             guard let date = item.date else {
-                return "\\(item.title) è salvato senza data e orario."
+                return "\(item.title) è salvato senza data e orario."
             }
             let time = date.formatted(date: .complete, time: .shortened)
             if let end = item.endDate {
-                return "\\(item.title) è in programma per \\(time), fino alle \\(end.formatted(date: .omitted, time: .shortened))."
+                return "\(item.title) è in programma per \(time), fino alle \(end.formatted(date: .omitted, time: .shortened))."
             }
-            return "\\(item.title) è in programma per \\(time)."
+            return "\(item.title) è in programma per \(time)."
         }
-        return .result(dialog: "\\(message)")
+        return .result(dialog: "\(message)")
     }
 }
 
@@ -673,8 +673,8 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
             AppShortcut(
                 intent: FindSpecificEntryIntent(),
                 phrases: [
-                    "A che ora ho \\(\\.$entry) con \\(.applicationName)",
-                    "Quando ho \\(\\.$entry) in \\(.applicationName)"
+                    "A che ora ho \(\.$entry) con \(.applicationName)",
+                    "Quando ho \(\.$entry) in \(.applicationName)"
                 ],
                 shortTitle: "Quando ho l'impegno?",
                 systemImageName: "clock"
