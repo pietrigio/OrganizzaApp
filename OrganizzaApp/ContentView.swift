@@ -124,6 +124,20 @@ struct ContentView: View {
                         VStack(spacing: 2) { Image(systemName: "calendar").font(.title2); Text("Calendario").font(.headline.bold()) }
                     }.buttonStyle(.plain)
                     Spacer()
+                    Menu {
+                        Button {
+                            Task { await importAppleData() }
+                        } label: {
+                            Label(importingAppleData ? "Importazione in corso..." : "Aggiorna Promemoria e compleanni", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(importingAppleData)
+                    } label: {
+                        if importingAppleData {
+                            ProgressView().tint(p.gold)
+                        } else {
+                            Image(systemName: "ellipsis.circle").font(.title2)
+                        }
+                    }
                     Button { showSearch = true } label: { Image(systemName: "magnifyingglass").font(.title2) }
                     Button { editing = nil; showEditor = true } label: { Image(systemName: "plus").font(.title2) }
                 }.foregroundStyle(p.gold).padding(.top, 8)
