@@ -27,6 +27,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
 }
 
 @MainActor final class CalendarStore: ObservableObject {
+    static let shared = CalendarStore()
     @Published var categories: [AppCategory] { didSet { persist() } }
     @Published var entries: [CalendarEntry] { didSet { persist() } }
     private let categoryKey = "organizza.categories"
@@ -91,7 +92,7 @@ private struct CategoryEditorRequest: Identifiable {
 }
 
 struct ContentView: View {
-    @StateObject private var store = CalendarStore()
+    @StateObject private var store = CalendarStore.shared
     @Environment(\.colorScheme) private var scheme
     @State private var isHome = true
     @State private var month = Calendar.current.dateInterval(of: .month, for: Date())?.start ?? Date()
