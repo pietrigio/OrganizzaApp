@@ -204,8 +204,6 @@ struct ContentView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .frame(maxWidth: .infinity)
-                    .allowsHitTesting(false)
                 }
                 .foregroundStyle(p.gold)
                 .frame(height: 56)
