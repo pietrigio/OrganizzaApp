@@ -375,6 +375,37 @@ struct FindCalendarEntriesIntent: AppIntent {
     }
 }
 
+struct FindSpecificEntryIntent: AppIntent {
+    static var openAppWhenRun: Bool = true
+    static var title: LocalizedStringResource = "Quando ho un impegno?"
+    static var description = IntentDescription("Trova un impegno per nome e comunica data e orario.")
+
+    @Parameter(title: "Impegno")
+    var entry: CalendarEntryEntity
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Quando ho \\(\\.$entry)?")
+    }
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let message = await MainActor.run { () -> String in
+            let store = CalendarStore.shared
+            guard let item = store.entries.first(where: { $0.id == entry.id }) else {
+                return "Non trovo più questo impegno in Organizza."
+            }
+            guard let date = item.date else {
+                return "\\(item.title) è salvato senza data e orario."
+            }
+            let time = date.formatted(date: .complete, time: .shortened)
+            if let end = item.endDate {
+                return "\\(item.title) è in programma per \\(time), fino alle \\(end.formatted(date: .omitted, time: .shortened))."
+            }
+            return "\\(item.title) è in programma per \\(time)."
+        }
+        return .result(dialog: "\\(message)")
+    }
+}
+
 struct UpdateCalendarEntryIntent: AppIntent {
     static var openAppWhenRun: Bool = true
     static var title: LocalizedStringResource = "Modifica impegno"
@@ -638,6 +669,15 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                 ],
                 shortTitle: "Cerca impegni",
                 systemImageName: "magnifyingglass"
+            )
+            AppShortcut(
+                intent: FindSpecificEntryIntent(),
+                phrases: [
+                    "A che ora ho \\(\\.$entry) con \\(.applicationName)",
+                    "Quando ho \\(\\.$entry) in \\(.applicationName)"
+                ],
+                shortTitle: "Quando ho l'impegno?",
+                systemImageName: "clock"
             )
             AppShortcut(
                 intent: UpdateCalendarEntryIntent(),
