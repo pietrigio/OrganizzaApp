@@ -52,8 +52,21 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [entry.id.uuidString]); schedule(entry)
     }
     func delete(_ entry: CalendarEntry) {
-        entries.removeAll { $0.id == entry.id }
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [entry.id.uuidString])
+        let idsToDelete: Set<UUID>
+        if let groupID = entry.recurrenceGroupID, entry.sourceKind == nil {
+            // Le serie create nell'app sono un unico impegno: eliminare
+            // una qualsiasi occorrenza rimuove tutte le date della serie.
+            idsToDelete = Set(entries
+                .filter { $0.recurrenceGroupID == groupID && $0.sourceKind == nil }
+                .map(\.id))
+        } else {
+            idsToDelete = [entry.id]
+        }
+
+        entries.removeAll { idsToDelete.contains($0.id) }
+        UNUserNotificationCenter.current().removePendingNotificationRequests(
+            withIdentifiers: idsToDelete.map(\.uuidString)
+        )
     }
     private func schedule(_ entry: CalendarEntry) {
         guard entry.reminderEnabled, let date = entry.date else { return }
@@ -792,8 +805,69 @@ struct EntryEditor: View {
 }
 
 struct EntryDetail: View {
-    @Environment(\.dismiss) private var dismiss; let entry: CalendarEntry; let category: AppCategory; let palette: Palette; let edit: () -> Void; let delete: () -> Void
-    var body: some View { NavigationStack { VStack(alignment: .leading, spacing: 15) { Text(entry.title).font(.largeTitle.bold()).foregroundStyle(palette.primary); CategoryPill(category: category); if let date = entry.date { Label(date.formatted(date: .complete, time: .shortened), systemImage: "calendar") }; if let end = entry.endDate { Label("Fine: \(end.formatted(date: .omitted, time: .shortened))", systemImage: "clock") }; if !entry.notes.isEmpty { Text(entry.notes).foregroundStyle(palette.secondary) }; if entry.reminderEnabled { Label("Notifica \(entry.reminderHours) ore prima", systemImage: "bell") }; Spacer(); Button("Modifica", action: edit).buttonStyle(.borderedProminent); Button("Elimina impegno", role: .destructive, action: delete) }.padding(22).frame(maxWidth: .infinity, alignment: .leading).background(palette.background.ignoresSafeArea()).toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fine") { dismiss() } } } }.tint(palette.gold) }
+    @Environment(\.dismiss) private var dismiss
+    @State private var showDeleteSeriesConfirmation = false
+    let entry: CalendarEntry
+    let category: AppCategory
+    let palette: Palette
+    let edit: () -> Void
+    let delete: () -> Void
+
+    private var isRecurringSeries: Bool {
+        entry.recurrenceGroupID != nil && entry.sourceKind == nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 15) {
+                Text(entry.title)
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(palette.primary)
+                CategoryPill(category: category)
+                if let date = entry.date {
+                    Label(date.formatted(date: .complete, time: .shortened), systemImage: "calendar")
+                }
+                if let end = entry.endDate {
+                    Label("Fine: \(end.formatted(date: .omitted, time: .shortened))", systemImage: "clock")
+                }
+                if !entry.notes.isEmpty {
+                    Text(entry.notes).foregroundStyle(palette.secondary)
+                }
+                if entry.reminderEnabled {
+                    Label("Notifica \(entry.reminderHours) ore prima", systemImage: "bell")
+                }
+                Spacer()
+                Button("Modifica", action: edit)
+                    .buttonStyle(.borderedProminent)
+                Button(isRecurringSeries ? "Elimina tutta la serie" : "Elimina impegno", role: .destructive) {
+                    if isRecurringSeries {
+                        showDeleteSeriesConfirmation = true
+                    } else {
+                        delete()
+                    }
+                }
+            }
+            .padding(22)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.background.ignoresSafeArea())
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fine") { dismiss() }
+                }
+            }
+            .confirmationDialog(
+                "Eliminare tutte le occorrenze?",
+                isPresented: $showDeleteSeriesConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Elimina tutta la serie", role: .destructive, action: delete)
+                Button("Annulla", role: .cancel) {}
+            } message: {
+                Text("Verranno eliminate tutte le date di questo impegno ricorrente, non soltanto quella selezionata.")
+            }
+        }
+        .tint(palette.gold)
+    }
 }
 
 struct CategoryEditor: View {
