@@ -58,6 +58,9 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         categories.insert(category, at: 0)
         return category.id
     }
+    func isCalendarEventExcluded(_ identifier: String) -> Bool {
+        excludedCalendarEventIDs.contains(identifier)
+    }
     func persist() {
         if let data = try? JSONEncoder().encode(categories) { UserDefaults.standard.set(data, forKey: categoryKey) }
         if let data = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(data, forKey: entryKey) }
@@ -593,7 +596,7 @@ struct ContentView: View {
                 let identifier = event.eventIdentifier ?? event.calendarItemIdentifier
                 return !calendarName.contains("compleann") &&
                     !calendarName.contains("birthday") &&
-                    !excludedCalendarEventIDs.contains(identifier)
+                    !store.isCalendarEventExcluded(identifier)
             }
             let eventCategory = store.ensureDefaultCategory()
             let holidayCategory = ensureCategory("Festività", in: &store.categories, color: "78909C")
