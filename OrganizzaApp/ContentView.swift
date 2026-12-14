@@ -25,6 +25,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     var recurrenceGroupID: UUID? = nil
     var recurrenceFrequency: String? = nil
     var recurrenceEnd: Date? = nil
+    var needsReview: Bool? = nil
 }
 
 @MainActor final class CalendarStore: ObservableObject {
@@ -108,6 +109,7 @@ struct ContentView: View {
     @State private var showSearch = false
     @State private var importingAppleData = false
     @State private var hasStartedInitialAppleSync = false
+    @State private var showImportReview = false
     @Environment(\.scenePhase) private var scenePhase
     private var p: Palette { Palette(dark: scheme == .dark) }
     private var visible: [CalendarEntry] { selectedCategories.isEmpty ? store.entries : store.entries.filter { selectedCategories.contains($0.categoryID) } }
@@ -170,6 +172,7 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showExpired) { ExpiredView(store: store, palette: p) { detail = $0 } }
             .sheet(isPresented: $showSearch) { SearchView(store: store, palette: p) { detail = $0 } }
+            .sheet(isPresented: $showImportReview) { ImportReviewView(store: store, palette: p) }
 
     }
 
@@ -466,12 +469,51 @@ struct ContentView: View {
         importingAppleData = true
         defer { importingAppleData = false }
 
-        // Elimina soltanto i vecchi eventi importati dal Calendario Apple.
-        // I Promemoria e i compleanni già presenti vengono conservati finché
-        // la rispettiva sorgente non viene letta correttamente.
-        store.entries.removeAll { $0.sourceKind == "event" }
-
         let eventStore = EKEventStore()
+
+        // Apple Calendar: import recent and upcoming events, preserving Organizza IDs,
+        // categories and review state across synchronizations.
+        do {
+            try await eventStore.requestFullAccessToEvents()
+            let now = Date()
+            let startDate = Calendar.current.date(byAdding: .day, value: -90, to: now) ?? now
+            let endDate = Calendar.current.date(byAdding: .year, value: 2, to: now) ?? now
+            let predicate = eventStore.predicateForEvents(withStart: startDate, end: endDate, calendars: nil)
+            let events = eventStore.events(matching: predicate)
+            let eventCategory = ensureCategory("Apple Calendar", in: &store.categories, color: "5488C7")
+            let previous = Dictionary(
+                store.entries.filter { $0.sourceKind == "event" }.compactMap { item in
+                    item.sourceIdentifier.map { ($0, item) }
+                },
+                uniquingKeysWith: { first, _ in first }
+            )
+
+            let imported = events.map { event -> CalendarEntry in
+                let identifier = event.eventIdentifier ?? event.calendarItemIdentifier
+                let old = previous[identifier]
+                return CalendarEntry(
+                    id: old?.id ?? UUID(),
+                    title: event.title?.isEmpty == false ? event.title : "Evento senza titolo",
+                    categoryID: old?.categoryID ?? eventCategory,
+                    date: event.startDate,
+                    endDate: event.endDate,
+                    notes: event.notes ?? old?.notes ?? "",
+                    reminderEnabled: old?.reminderEnabled ?? false,
+                    reminderHours: old?.reminderHours ?? 24,
+                    completed: false,
+                    sourceIdentifier: identifier,
+                    sourceKind: "event",
+                    needsReview: old?.needsReview ?? true
+                )
+            }
+            store.entries.removeAll { $0.sourceKind == "event" }
+            store.entries.append(contentsOf: imported)
+        } catch {
+            print("Organizza: sincronizzazione Apple Calendar non riuscita: \\(error)")
+        }
+
+        // Apple Reminders: preserve custom category and apply a 24-hour notification
+        // by default whenever the reminder has a due date.
         do {
             try await eventStore.requestFullAccessToReminders()
             let reminders: [EKReminder] = await withCheckedContinuation { continuation in
@@ -481,37 +523,40 @@ struct ContentView: View {
             }
 
             let reminderCategory = ensureCategory("Promemoria Apple", in: &store.categories, color: "E39A45")
-            var previousByIdentifier: [String: CalendarEntry] = [:]
-            for item in store.entries where item.sourceKind == "reminder" {
-                if let identifier = item.sourceIdentifier {
-                    previousByIdentifier[identifier] = item
-                }
-            }
+            let previous = Dictionary(
+                store.entries.filter { $0.sourceKind == "reminder" }.compactMap { item in
+                    item.sourceIdentifier.map { ($0, item) }
+                },
+                uniquingKeysWith: { first, _ in first }
+            )
 
             let synchronizedReminders = reminders.map { reminder -> CalendarEntry in
                 let identifier = reminder.calendarItemIdentifier
-                let previous = previousByIdentifier[identifier]
+                let old = previous[identifier]
                 let dueDate = reminder.dueDateComponents.flatMap { Calendar.current.date(from: $0) }
                 return CalendarEntry(
-                    id: previous?.id ?? UUID(),
+                    id: old?.id ?? UUID(),
                     title: reminder.title.isEmpty ? "Promemoria senza titolo" : reminder.title,
-                    categoryID: reminderCategory,
+                    categoryID: old?.categoryID ?? reminderCategory,
                     date: dueDate,
                     endDate: dueDate,
                     notes: reminder.notes ?? "",
+                    reminderEnabled: dueDate != nil ? (old?.reminderEnabled ?? true) : false,
+                    reminderHours: old?.reminderHours ?? 24,
                     completed: reminder.isCompleted,
                     sourceIdentifier: identifier,
-                    sourceKind: "reminder"
+                    sourceKind: "reminder",
+                    needsReview: old?.needsReview ?? true
                 )
             }
 
-            // Sostituisce la fotografia dei Promemoria: recepisce aggiunte,
-            // modifiche, completamenti e cancellazioni effettuate nell'app Apple.
             store.entries.removeAll { $0.sourceKind == "reminder" }
             store.entries.append(contentsOf: synchronizedReminders)
+            for item in synchronizedReminders where item.reminderEnabled {
+                store.update(item)
+            }
         } catch {
-            // In caso di permesso negato o errore conserva l'ultima sincronizzazione.
-            print("Organizza: sincronizzazione Promemoria non riuscita: \(error)")
+            print("Organizza: sincronizzazione Promemoria non riuscita: \\(error)")
         }
 
         do {
@@ -583,6 +628,9 @@ struct ContentView: View {
         }
 
         store.persist()
+        if store.entries.contains(where: { $0.needsReview == true }) {
+            showImportReview = true
+        }
     }
 
     private func ensureCategory(_ name: String, in categories: inout [AppCategory], color: String) -> UUID {
@@ -741,6 +789,75 @@ struct Tile: View { let title: String; let subtitle: String; let icon: String; l
     var body: some View { VStack(alignment: .leading, spacing: 12) { Image(systemName: icon).font(.system(size: 28)).foregroundStyle(muted ? p.secondary : p.gold); Spacer(); Text(title).font(.system(size: 18, weight: .bold, design: .rounded)).foregroundStyle(p.primary); Text(subtitle).font(.caption).foregroundStyle(p.secondary) }.padding(16).frame(maxWidth: .infinity, minHeight: 145, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 21)).overlay(RoundedRectangle(cornerRadius: 21).stroke(p.border, lineWidth: 1)) }
 }
 
+struct ImportReviewView: View {
+    @Environment(\\.dismiss) private var dismiss
+    @ObservedObject var store: CalendarStore
+    let palette: Palette
+
+    private var pending: [CalendarEntry] {
+        store.entries.filter { $0.needsReview == true }.sorted {
+            ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if pending.isEmpty {
+                    ContentUnavailableView("Tutto organizzato", systemImage: "checkmark.circle", description: Text("Non ci sono nuovi elementi da esaminare."))
+                } else {
+                    Section("Nuovi elementi importati") {
+                        ForEach(pending) { item in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(item.title).font(.headline)
+                                if let date = item.date {
+                                    Text(date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    Text("Senza scadenza").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Picker("Categoria", selection: Binding(
+                                    get: { item.categoryID },
+                                    set: { newCategory in
+                                        var updated = item
+                                        updated.categoryID = newCategory
+                                        updated.needsReview = false
+                                        store.update(updated)
+                                    }
+                                )) {
+                                    ForEach(store.categories) { category in
+                                        Text(category.name).tag(category.id)
+                                    }
+                                }
+                                Button("Conferma e archivia") {
+                                    var updated = item
+                                    updated.needsReview = false
+                                    store.update(updated)
+                                }
+                                .font(.subheadline.bold())
+                            }
+                            .padding(.vertical, 5)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Da organizzare")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fine") {
+                        for var item in pending {
+                            item.needsReview = false
+                            store.update(item)
+                        }
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .tint(palette.gold)
+    }
+}
+
 struct EntryEditor: View {
     @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let entry: CalendarEntry?; let defaultDate: Date; let editEntireSeries: Bool; let palette: Palette
     @State private var title = ""; @State private var categoryID: UUID?; @State private var hasDate = true; @State private var date = Date(); @State private var endDate = Date().addingTimeInterval(3600); @State private var notes = ""; @State private var notify = false; @State private var hours = 24
@@ -811,7 +928,10 @@ struct EntryEditor: View {
                 completed: entry.completed,
                 recurrenceGroupID: entry.recurrenceGroupID,
                 recurrenceFrequency: entry.recurrenceFrequency,
-                recurrenceEnd: entry.recurrenceEnd
+                recurrenceEnd: entry.recurrenceEnd,
+                sourceIdentifier: entry.sourceIdentifier,
+                sourceKind: entry.sourceKind,
+                needsReview: false
             )
             store.update(updated)
             dismiss()
@@ -836,7 +956,10 @@ struct EntryEditor: View {
             completed: entry?.completed ?? false,
             recurrenceGroupID: groupID,
             recurrenceFrequency: recurrence == "Mai" ? nil : recurrence,
-            recurrenceEnd: recurrence == "Mai" ? nil : recurrenceEnd
+            recurrenceEnd: recurrence == "Mai" ? nil : recurrenceEnd,
+            sourceIdentifier: entry?.sourceIdentifier,
+            sourceKind: entry?.sourceKind,
+            needsReview: false
         )
 
         guard hasDate, recurrence != "Mai", let groupID else {
