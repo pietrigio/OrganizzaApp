@@ -559,7 +559,8 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                 intent: CreateCalendarEntryIntent(),
                 phrases: [
                     "Aggiungi un impegno in \(.applicationName)",
-                    "Aggiungi \(\.$titleText) il \(\.$startDate) in \(.applicationName)",
+                    "Aggiungi \(\.$titleText) in \(.applicationName)",
+                    "Pianifica un impegno per \(\.$startDate) in \(.applicationName)",
                     "Crea un evento in \(.applicationName)"
                 ],
                 shortTitle: "Aggiungi impegno",
@@ -581,7 +582,7 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                 phrases: [
                     "Modifica un impegno in \(.applicationName)",
                     "Sposta \(\.$entry) in \(.applicationName)",
-                    "Sposta \(\.$entry) al \(\.$newDate) con \(.applicationName)",
+                    "Sposta un impegno a \(\.$newDate) con \(.applicationName)",
                     "Sposta un appuntamento con \(.applicationName)"
                 ],
                 shortTitle: "Modifica impegno",
