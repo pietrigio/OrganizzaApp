@@ -548,7 +548,8 @@ struct ContentView: View {
                 let identifier = reminder.calendarItemIdentifier
                 let old = previous[identifier]
                 let dueDate = reminder.dueDateComponents.flatMap { Calendar.current.date(from: $0) }
-                let incomingTitle = reminder.title.isEmpty ? "Promemoria senza titolo" : reminder.title
+                let rawTitle = reminder.title ?? ""
+                let incomingTitle = rawTitle.isEmpty ? "Promemoria senza titolo" : rawTitle
                 let titleWasCustomized = old.map { $0.sourceTitle != nil && $0.title != $0.sourceTitle } ?? false
                 let sourceChanged = old == nil || old?.sourceTitle != incomingTitle || old?.date != dueDate || old?.completed != reminder.isCompleted
                 return CalendarEntry(
@@ -944,11 +945,11 @@ struct EntryEditor: View {
                 reminderEnabled: notify,
                 reminderHours: hours,
                 completed: entry.completed,
+                sourceIdentifier: entry.sourceIdentifier,
+                sourceKind: entry.sourceKind,
                 recurrenceGroupID: entry.recurrenceGroupID,
                 recurrenceFrequency: entry.recurrenceFrequency,
                 recurrenceEnd: entry.recurrenceEnd,
-                sourceIdentifier: entry.sourceIdentifier,
-                sourceKind: entry.sourceKind,
                 needsReview: false,
                 sourceTitle: entry.sourceTitle
             )
@@ -973,11 +974,11 @@ struct EntryEditor: View {
             reminderEnabled: notify,
             reminderHours: hours,
             completed: entry?.completed ?? false,
+            sourceIdentifier: entry?.sourceIdentifier,
+            sourceKind: entry?.sourceKind,
             recurrenceGroupID: groupID,
             recurrenceFrequency: recurrence == "Mai" ? nil : recurrence,
             recurrenceEnd: recurrence == "Mai" ? nil : recurrenceEnd,
-            sourceIdentifier: entry?.sourceIdentifier,
-            sourceKind: entry?.sourceKind,
             needsReview: false,
             sourceTitle: entry?.sourceTitle
         )
