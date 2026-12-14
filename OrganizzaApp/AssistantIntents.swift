@@ -659,8 +659,8 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
             AppShortcut(
                 intent: CreateDatedCalendarEntryIntent(),
                 phrases: [
-                    "Pianifica un impegno in \\(.applicationName)",
-                    "Aggiungi un impegno con data in \\(.applicationName)"
+                    "Pianifica un impegno in \(.applicationName)",
+                    "Aggiungi un impegno con data in \(.applicationName)"
                 ],
                 shortTitle: "Pianifica impegno",
                 systemImageName: "calendar.badge.plus"
