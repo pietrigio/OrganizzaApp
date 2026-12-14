@@ -81,15 +81,26 @@ struct ContentView: View {
     @State private var showExpired = false
     @State private var showSearch = false
     @State private var importingAppleData = false
-    @State private var importMessage = ""
-    @State private var showImportMessage = false
+    @State private var hasStartedInitialAppleSync = false
+    @Environment(\.scenePhase) private var scenePhase
     private var p: Palette { Palette(dark: scheme == .dark) }
     private var visible: [CalendarEntry] { selectedCategories.isEmpty ? store.entries : store.entries.filter { selectedCategories.contains($0.categoryID) } }
 
     var body: some View {
         Group { isHome ? AnyView(home) : AnyView(calendarScreen) }
             .tint(p.gold)
-            .onAppear { UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in } }
+            .onAppear {
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+                if !hasStartedInitialAppleSync {
+                    hasStartedInitialAppleSync = true
+                    Task { await importAppleData() }
+                }
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .active {
+                    Task { await importAppleData() }
+                }
+            }
             .onChange(of: selectedDate) { _, newValue in
                 month = Calendar.current.dateInterval(of: .month, for: newValue)?.start ?? newValue
             }
@@ -98,7 +109,7 @@ struct ContentView: View {
             .sheet(isPresented: $showCategory) { CategoryEditor(store: store, category: editingCategory, palette: p) }
             .sheet(isPresented: $showExpired) { ExpiredView(store: store, palette: p) { detail = $0 } }
             .sheet(isPresented: $showSearch) { SearchView(store: store, palette: p) { detail = $0 } }
-            .alert("Importazione Apple", isPresented: $showImportMessage) { Button("OK", role: .cancel) {} } message: { Text(importMessage) }
+
     }
 
     private var home: some View {
@@ -124,20 +135,6 @@ struct ContentView: View {
                         VStack(spacing: 2) { Image(systemName: "calendar").font(.title2); Text("Calendario").font(.headline.bold()) }
                     }.buttonStyle(.plain)
                     Spacer()
-                    Menu {
-                        Button {
-                            Task { await importAppleData() }
-                        } label: {
-                            Label(importingAppleData ? "Importazione in corso..." : "Aggiorna Promemoria e compleanni", systemImage: "arrow.clockwise")
-                        }
-                        .disabled(importingAppleData)
-                    } label: {
-                        if importingAppleData {
-                            ProgressView().tint(p.gold)
-                        } else {
-                            Image(systemName: "ellipsis.circle").font(.title2)
-                        }
-                    }
                     Button { showSearch = true } label: { Image(systemName: "magnifyingglass").font(.title2) }
                     Button { editing = nil; showEditor = true } label: { Image(systemName: "plus").font(.title2) }
                 }.foregroundStyle(p.gold).padding(.top, 8)
@@ -248,7 +245,6 @@ struct ContentView: View {
         HStack(alignment: .top, spacing: 9) {
             VStack(alignment: .leading, spacing: 8) {
                 Label("In scadenza", systemImage: "calendar.badge.clock").font(.system(size: 15, weight: .bold)).foregroundStyle(p.gold)
-                Text("Da 7 giorni prima fino alla fine dell'impegno").font(.caption2).foregroundStyle(p.secondary)
                 ScrollView { VStack(spacing: 0) { ForEach(upcoming.prefix(10)) { e in Button { detail = e } label: { CompactRow(entry: e, category: store.category(e), p: p) }.buttonStyle(.plain); Divider().overlay(p.border) } } }.frame(maxHeight: 245)
                 Button { showExpired = true } label: { Label("Eventi scaduti", systemImage: "clock.arrow.circlepath").font(.system(size: 11, weight: .bold)).frame(maxWidth: .infinity).padding(.vertical, 10).background(p.gold.opacity(0.17), in: Capsule()) }.foregroundStyle(p.gold)
             }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 18)).overlay(RoundedRectangle(cornerRadius: 18).stroke(p.border, lineWidth: 0.8))
@@ -304,14 +300,13 @@ struct ContentView: View {
         guard !importingAppleData else { return }
         importingAppleData = true
         defer { importingAppleData = false }
+
+        // Elimina soltanto i vecchi eventi importati dal Calendario Apple.
+        // I Promemoria e i compleanni già presenti vengono conservati finché
+        // la rispettiva sorgente non viene letta correttamente.
+        store.entries.removeAll { $0.sourceKind == "event" }
+
         let eventStore = EKEventStore()
-        var importedReminders = 0
-        var importedBirthdays = 0
-        var failures: [String] = []
-
-        // Rimuove gli elementi importati dalle vecchie versioni dal Calendario Apple.
-        store.entries.removeAll { $0.sourceKind == "event" || $0.sourceKind == "birthday" }
-
         do {
             try await eventStore.requestFullAccessToReminders()
             let reminders: [EKReminder] = await withCheckedContinuation { continuation in
@@ -319,54 +314,116 @@ struct ContentView: View {
                     continuation.resume(returning: values ?? [])
                 }
             }
+
             let reminderCategory = ensureCategory("Promemoria Apple", in: &store.categories, color: "E39A45")
-            for reminder in reminders {
+            var previousByIdentifier: [String: CalendarEntry] = [:]
+            for item in store.entries where item.sourceKind == "reminder" {
+                if let identifier = item.sourceIdentifier {
+                    previousByIdentifier[identifier] = item
+                }
+            }
+
+            let synchronizedReminders = reminders.map { reminder -> CalendarEntry in
                 let identifier = reminder.calendarItemIdentifier
-                guard !store.entries.contains(where: { $0.sourceKind == "reminder" && $0.sourceIdentifier == identifier }) else { continue }
+                let previous = previousByIdentifier[identifier]
                 let dueDate = reminder.dueDateComponents.flatMap { Calendar.current.date(from: $0) }
-                store.entries.append(CalendarEntry(
+                return CalendarEntry(
+                    id: previous?.id ?? UUID(),
                     title: reminder.title.isEmpty ? "Promemoria senza titolo" : reminder.title,
                     categoryID: reminderCategory,
-                    date: dueDate, endDate: dueDate, notes: reminder.notes ?? "",
-                    completed: reminder.isCompleted, sourceIdentifier: identifier, sourceKind: "reminder"
-                ))
-                importedReminders += 1
+                    date: dueDate,
+                    endDate: dueDate,
+                    notes: reminder.notes ?? "",
+                    completed: reminder.isCompleted,
+                    sourceIdentifier: identifier,
+                    sourceKind: "reminder"
+                )
             }
+
+            // Sostituisce la fotografia dei Promemoria: recepisce aggiunte,
+            // modifiche, completamenti e cancellazioni effettuate nell'app Apple.
+            store.entries.removeAll { $0.sourceKind == "reminder" }
+            store.entries.append(contentsOf: synchronizedReminders)
         } catch {
-            failures.append("Promemoria: accesso non concesso o importazione non riuscita.")
+            // In caso di permesso negato o errore conserva l'ultima sincronizzazione.
+            print("Organizza: sincronizzazione Promemoria non riuscita: \(error)")
         }
 
         do {
             let contactsStore = CNContactStore()
-            try await contactsStore.requestAccess(for: .contacts)
-            let keys: [CNKeyDescriptor] = [CNContactIdentifierKey as CNKeyDescriptor, CNContactGivenNameKey as CNKeyDescriptor, CNContactFamilyNameKey as CNKeyDescriptor, CNContactBirthdayKey as CNKeyDescriptor]
+            if #available(iOS 18.0, *) {
+                try await contactsStore.requestFullAccessToContacts()
+            } else {
+                try await contactsStore.requestAccess(for: .contacts)
+            }
+
+            let keys: [CNKeyDescriptor] = [
+                CNContactIdentifierKey as CNKeyDescriptor,
+                CNContactGivenNameKey as CNKeyDescriptor,
+                CNContactFamilyNameKey as CNKeyDescriptor,
+                CNContactBirthdayKey as CNKeyDescriptor
+            ]
             let request = CNContactFetchRequest(keysToFetch: keys)
             let birthdayCategory = ensureCategory("Compleanni", in: &store.categories, color: "D98AA7")
             let currentYear = Calendar.current.component(.year, from: Date())
-            try contactsStore.enumerateContacts(with: request) { contact, _ in
-                guard let birthday = contact.birthday, let month = birthday.month, let day = birthday.day else { return }
-                let name = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
-                guard !name.isEmpty else { return }
-                let groupID = UUID()
-                for year in currentYear...(currentYear + 9) {
-                    var components = DateComponents()
-                    components.year = year; components.month = month; components.day = day
-                    guard let date = Calendar.current.date(from: components) else { continue }
-                    let sourceID = "\(contact.identifier)-\(year)"
-                    guard !store.entries.contains(where: { $0.sourceKind == "birthday" && $0.sourceIdentifier == sourceID }) else { continue }
-                    store.entries.append(CalendarEntry(title: "Compleanno di \(name)", categoryID: birthdayCategory, date: date, endDate: date, sourceIdentifier: sourceID, sourceKind: "birthday", recurrenceGroupID: groupID, recurrenceFrequency: "Annuale"))
-                    importedBirthdays += 1
+
+            var previousBySourceID: [String: CalendarEntry] = [:]
+            for item in store.entries where item.sourceKind == "birthday" {
+                if let identifier = item.sourceIdentifier {
+                    previousBySourceID[identifier] = item
                 }
             }
+
+            var synchronizedBirthdays: [CalendarEntry] = []
+            var groupIDs: [String: UUID] = [:]
+            try contactsStore.enumerateContacts(with: request) { contact, _ in
+                guard let birthday = contact.birthday,
+                      let month = birthday.month,
+                      let day = birthday.day else { return }
+                let name = [contact.givenName, contact.familyName]
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " ")
+                guard !name.isEmpty else { return }
+
+                let contactID = contact.identifier
+                let matchingOld = previousBySourceID.first {
+                    $0.key.hasPrefix("\(contactID)-")
+                }?.value
+                let groupID = matchingOld?.recurrenceGroupID ?? UUID()
+                groupIDs[contactID] = groupID
+
+                for year in currentYear...(currentYear + 9) {
+                    var components = DateComponents()
+                    components.year = year
+                    components.month = month
+                    components.day = day
+                    guard let birthdayDate = Calendar.current.date(from: components) else { continue }
+
+                    let sourceID = "\(contactID)-\(year)"
+                    let previous = previousBySourceID[sourceID]
+                    synchronizedBirthdays.append(CalendarEntry(
+                        id: previous?.id ?? UUID(),
+                        title: "Compleanno di \(name)",
+                        categoryID: birthdayCategory,
+                        date: birthdayDate,
+                        endDate: birthdayDate,
+                        sourceIdentifier: sourceID,
+                        sourceKind: "birthday",
+                        recurrenceGroupID: groupID,
+                        recurrenceFrequency: "Annuale"
+                    ))
+                }
+            }
+
+            // Aggiorna anche nomi, date e contatti eliminati dalla Rubrica.
+            store.entries.removeAll { $0.sourceKind == "birthday" }
+            store.entries.append(contentsOf: synchronizedBirthdays)
         } catch {
-            failures.append("Rubrica: accesso non concesso o importazione dei compleanni non riuscita.")
+            // Se la Rubrica non è accessibile, mantiene i compleanni già importati.
+            print("Organizza: sincronizzazione compleanni non riuscita: \(error)")
         }
+
         store.persist()
-        var result = "Importati \(importedReminders) promemoria e \(importedBirthdays) compleanni dalla Rubrica. Nessun evento del Calendario Apple viene importato."
-        if !failures.isEmpty { result += "\n" + failures.joined(separator: "\n") }
-        result += "\n\nL'importazione è unidirezionale."
-        importMessage = result
-        showImportMessage = true
     }
 
     private func ensureCategory(_ name: String, in categories: inout [AppCategory], color: String) -> UUID {
