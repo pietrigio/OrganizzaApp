@@ -36,9 +36,12 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     @Published var entries: [CalendarEntry] { didSet { persist(); OrganizzaShortcuts.updateAppShortcutParameters() } }
     private let categoryKey = "organizza.categories"
     private let entryKey = "organizza.entries"
+    private let excludedCalendarEventKey = "organizza.excludedCalendarEventIDs"
+    private var excludedCalendarEventIDs: Set<String>
 
     init() {
         let d = UserDefaults.standard
+        excludedCalendarEventIDs = Set(d.stringArray(forKey: excludedCalendarEventKey) ?? [])
         if let data = d.data(forKey: categoryKey), let value = try? JSONDecoder().decode([AppCategory].self, from: data) {
             categories = value
         } else {
@@ -66,6 +69,12 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [entry.id.uuidString]); schedule(entry)
     }
     func delete(_ entry: CalendarEntry) {
+        if (entry.sourceKind == "event" || entry.sourceKind == "holiday"),
+           let sourceIdentifier = entry.sourceIdentifier {
+            excludedCalendarEventIDs.insert(sourceIdentifier)
+            UserDefaults.standard.set(Array(excludedCalendarEventIDs), forKey: excludedCalendarEventKey)
+        }
+
         let idsToDelete: Set<UUID>
         if let groupID = entry.recurrenceGroupID, entry.sourceKind == nil {
             // Le serie create nell'app sono un unico impegno: eliminare
@@ -255,7 +264,10 @@ struct ContentView: View {
                     Spacer()
                     Button { movePeriod(1) } label: { Image(systemName: "chevron.right") }
                 }.foregroundStyle(p.primary).padding(.horizontal, 8)
-                if mode == "Mese" { monthGrid } else if mode == "Settimana" { weekView } else { dayView }
+                if mode == "Mese" { monthGrid }
+            else if mode == "Settimana" { weekView }
+            else if mode == "Giorno" { dayView }
+            else { totalView }
                 modePicker
                 categoryStrip
                 lowerPanels
@@ -288,10 +300,11 @@ struct ContentView: View {
                 Text("Mese").tag("Mese")
                 Text("Settimana").tag("Settimana")
                 Text("Giorno").tag("Giorno")
+                Text("Totale").tag("Totale")
             }
         } label: {
             HStack(spacing: 9) {
-                Image(systemName: mode == "Mese" ? "calendar" : mode == "Settimana" ? "rectangle.split.3x1" : "list.bullet")
+                Image(systemName: mode == "Mese" ? "calendar" : mode == "Settimana" ? "rectangle.split.3x1" : mode == "Giorno" ? "list.bullet" : "tray.full")
                 Text(mode)
                 Image(systemName: "chevron.down").font(.caption)
             }
@@ -331,6 +344,80 @@ struct ContentView: View {
             }
             if entries(on: selectedDate).isEmpty { Text("Nessun impegno per questa giornata.").foregroundStyle(p.secondary).padding() }
         }.padding(12).background(p.card, in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var totalView: some View {
+        let items = visible.sorted {
+            switch ($0.date, $1.date) {
+            case let (left?, right?): return left < right
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+            }
+        }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Tutti gli impegni")
+                    .font(.headline.bold())
+                    .foregroundStyle(p.primary)
+                Spacer()
+                Text("\(items.count)")
+                    .font(.caption.bold())
+                    .foregroundStyle(p.secondary)
+            }
+            if items.isEmpty {
+                ContentUnavailableView(
+                    selectedCategories.isEmpty ? "Nessun impegno" : "Nessun impegno per questi tag",
+                    systemImage: "calendar",
+                    description: Text("Gli eventi e i promemoria appariranno qui.")
+                )
+                .frame(minHeight: 180)
+            } else {
+                LazyVStack(spacing: 0) {
+                    ForEach(items) { entry in
+                        VStack(alignment: .leading, spacing: 5) {
+                            if entry.isReadOnly {
+                                totalEntryRow(entry)
+                            } else {
+                                Button { detail = entry } label: { totalEntryRow(entry) }
+                                    .buttonStyle(.plain)
+                            }
+                            Divider().overlay(p.border)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(p.card, in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(p.border, lineWidth: 0.8))
+    }
+
+    private func totalEntryRow(_ entry: CalendarEntry) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            RoundedRectangle(cornerRadius: 3)
+                .fill(Color(hex: store.category(entry).hex))
+                .frame(width: 4, height: 38)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(p.primary)
+                    .multilineTextAlignment(.leading)
+                HStack(spacing: 7) {
+                    Text(entry.date?.formatted(date: .abbreviated, time: .shortened) ?? "Senza data")
+                    Text("·")
+                    Text(store.category(entry).name)
+                    if entry.completed { Text("· Completato") }
+                }
+                .font(.caption)
+                .foregroundStyle(p.secondary)
+            }
+            Spacer(minLength: 0)
+            if entry.isReadOnly { Image(systemName: "lock.fill").font(.caption).foregroundStyle(p.secondary) }
+            else { Image(systemName: "chevron.right").font(.caption).foregroundStyle(p.secondary) }
+        }
+        .padding(.vertical, 9)
+        .contentShape(Rectangle())
     }
 
     private var categoryStrip: some View {
@@ -476,10 +563,12 @@ struct ContentView: View {
             let end = Calendar.current.date(byAdding: .day, value: 6, to: start) ?? start
             return "\(start.formatted(.dateTime.day().month(.abbreviated))) – \(end.formatted(.dateTime.day().month(.abbreviated).year()))"
         case "Giorno": return selectedDate.formatted(.dateTime.day().month(.wide).year()).capitalized
+        case "Totale": return "Tutti gli impegni"
         default: return monthTitle(month)
         }
     }
     private func movePeriod(_ amount: Int) {
+        guard mode != "Totale" else { return }
         let component: Calendar.Component = mode == "Mese" ? .month : mode == "Settimana" ? .weekOfYear : .day
         selectedDate = Calendar.current.date(byAdding: component, value: amount, to: selectedDate) ?? selectedDate
         month = Calendar.current.dateInterval(of: .month, for: selectedDate)?.start ?? selectedDate
@@ -501,7 +590,10 @@ struct ContentView: View {
             let predicate = eventStore.predicateForEvents(withStart: startDate, end: endDate, calendars: nil)
             let events = eventStore.events(matching: predicate).filter { event in
                 let calendarName = event.calendar.title.lowercased()
-                return !calendarName.contains("compleann") && !calendarName.contains("birthday")
+                let identifier = event.eventIdentifier ?? event.calendarItemIdentifier
+                return !calendarName.contains("compleann") &&
+                    !calendarName.contains("birthday") &&
+                    !excludedCalendarEventIDs.contains(identifier)
             }
             let eventCategory = store.ensureDefaultCategory()
             let holidayCategory = ensureCategory("Festività", in: &store.categories, color: "78909C")
