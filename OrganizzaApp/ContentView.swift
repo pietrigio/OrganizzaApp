@@ -65,6 +65,17 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     }
 }
 
+private struct EntryEditorRequest: Identifiable {
+    let id = UUID()
+    let entry: CalendarEntry?
+    let defaultDate: Date
+}
+
+private struct CategoryEditorRequest: Identifiable {
+    let id = UUID()
+    let category: AppCategory?
+}
+
 struct ContentView: View {
     @StateObject private var store = CalendarStore()
     @Environment(\.colorScheme) private var scheme
@@ -73,11 +84,10 @@ struct ContentView: View {
     @State private var selectedDate = Calendar.current.startOfDay(for: Date())
     @State private var mode = "Mese"
     @State private var selectedCategories: Set<UUID> = []
-    @State private var showEditor = false
-    @State private var editing: CalendarEntry?
+    @State private var entryEditorRequest: EntryEditorRequest?
+    @State private var pendingEntryEditorRequest: EntryEditorRequest?
     @State private var detail: CalendarEntry?
-    @State private var showCategory = false
-    @State private var editingCategory: AppCategory?
+    @State private var categoryEditorRequest: CategoryEditorRequest?
     @State private var showExpired = false
     @State private var showSearch = false
     @State private var importingAppleData = false
@@ -104,9 +114,34 @@ struct ContentView: View {
             .onChange(of: selectedDate) { _, newValue in
                 month = Calendar.current.dateInterval(of: .month, for: newValue)?.start ?? newValue
             }
-            .sheet(isPresented: $showEditor) { EntryEditor(store: store, entry: editing, defaultDate: selectedDate, palette: p) }
-            .sheet(item: $detail) { item in EntryDetail(entry: item, category: store.category(item), palette: p, edit: { editing = item; detail = nil; showEditor = true }, delete: { store.delete(item); detail = nil }) }
-            .sheet(isPresented: $showCategory) { CategoryEditor(store: store, category: editingCategory, palette: p) }
+            .sheet(item: $entryEditorRequest) { request in
+                EntryEditor(store: store, entry: request.entry, defaultDate: request.defaultDate, palette: p)
+                    .id(request.id)
+            }
+            .sheet(item: $detail, onDismiss: {
+                if let pending = pendingEntryEditorRequest {
+                    entryEditorRequest = pending
+                    pendingEntryEditorRequest = nil
+                }
+            }) { item in
+                EntryDetail(
+                    entry: item,
+                    category: store.category(item),
+                    palette: p,
+                    edit: {
+                        pendingEntryEditorRequest = EntryEditorRequest(entry: item, defaultDate: item.date ?? selectedDate)
+                        detail = nil
+                    },
+                    delete: {
+                        store.delete(item)
+                        detail = nil
+                    }
+                )
+            }
+            .sheet(item: $categoryEditorRequest) { request in
+                CategoryEditor(store: store, category: request.category, palette: p)
+                    .id(request.id)
+            }
             .sheet(isPresented: $showExpired) { ExpiredView(store: store, palette: p) { detail = $0 } }
             .sheet(isPresented: $showSearch) { SearchView(store: store, palette: p) { detail = $0 } }
 
@@ -128,16 +163,41 @@ struct ContentView: View {
     private var calendarScreen: some View {
         ZStack { p.background.ignoresSafeArea(); ScrollView(showsIndicators: false) {
             VStack(spacing: 13) {
-                HStack {
-                    Button { isHome = true } label: { Label("Funzioni", systemImage: "chevron.left").font(.subheadline.bold()) }
-                    Spacer()
+                ZStack {
+                    HStack {
+                        Text("Funzioni")
+                            .font(.headline.bold())
+                        Spacer(minLength: 8)
+                        HStack(spacing: 10) {
+                            Button { showSearch = true } label: {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 25, weight: .medium))
+                                    .frame(width: 64, height: 64)
+                                    .background(p.control, in: RoundedRectangle(cornerRadius: 18))
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                entryEditorRequest = EntryEditorRequest(entry: nil, defaultDate: selectedDate)
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 27, weight: .medium))
+                                    .frame(width: 64, height: 64)
+                                    .background(p.control, in: RoundedRectangle(cornerRadius: 18))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                     Button { resetCalendar() } label: {
-                        VStack(spacing: 2) { Image(systemName: "calendar").font(.title2); Text("Calendario").font(.headline.bold()) }
-                    }.buttonStyle(.plain)
-                    Spacer()
-                    Button { showSearch = true } label: { Image(systemName: "magnifyingglass").font(.title2) }
-                    Button { editing = nil; showEditor = true } label: { Image(systemName: "plus").font(.title2) }
-                }.foregroundStyle(p.gold).padding(.top, 8)
+                        VStack(spacing: 2) {
+                            Image(systemName: "calendar").font(.title2)
+                            Text("Calendario").font(.headline.bold())
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+                .foregroundStyle(p.gold)
+                .frame(height: 72)
+                .padding(.top, 8)
                 HStack {
                     Button { movePeriod(-1) } label: { Image(systemName: "chevron.left") }
                     Spacer()
@@ -226,39 +286,111 @@ struct ContentView: View {
                         HStack(spacing: 6) { Circle().fill(Color(hex: c.hex)).frame(width: 8, height: 8); Text(c.name).font(.caption.bold()) }
                             .padding(.leading, 11).padding(.vertical, 9)
                     }.buttonStyle(.plain).foregroundStyle(p.primary)
-                    Button { editingCategory = c; showCategory = true } label: {
+                    Button {
+                        categoryEditorRequest = CategoryEditorRequest(category: c)
+                    } label: {
                         Image(systemName: "pencil").font(.system(size: 10, weight: .bold)).padding(.trailing, 9).padding(.vertical, 9)
-                    }.buttonStyle(.plain).foregroundStyle(p.primary.opacity(0.8))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(p.primary.opacity(0.8))
                 }
                 .background(Color(hex: c.hex).opacity(active ? 0.27 : 0.12), in: Capsule())
                 .overlay(Capsule().stroke(Color(hex: c.hex).opacity(0.65), lineWidth: 1))
                 .contextMenu {
-                    Button("Modifica") { editingCategory = c; showCategory = true }
+                    Button("Modifica") { categoryEditorRequest = CategoryEditorRequest(category: c) }
                     Button("Elimina", role: .destructive) { store.categories.removeAll { $0.id == c.id }; selectedCategories.remove(c.id) }
                 }
             }
-            Button { editingCategory = nil; showCategory = true } label: { Image(systemName: "plus").frame(width: 37, height: 37).background(p.card, in: Circle()).overlay(Circle().stroke(p.gold, lineWidth: 1)) }
+            Button { categoryEditorRequest = CategoryEditorRequest(category: nil) } label: { Image(systemName: "plus").frame(width: 37, height: 37).background(p.card, in: Circle()).overlay(Circle().stroke(p.gold, lineWidth: 1)) }
         } }.foregroundStyle(p.gold)
     }
 
     private var lowerPanels: some View {
         HStack(alignment: .top, spacing: 9) {
             VStack(alignment: .leading, spacing: 8) {
-                Label("In scadenza", systemImage: "calendar.badge.clock").font(.system(size: 15, weight: .bold)).foregroundStyle(p.gold)
-                ScrollView { VStack(spacing: 0) { ForEach(upcoming.prefix(10)) { e in Button { detail = e } label: { CompactRow(entry: e, category: store.category(e), p: p) }.buttonStyle(.plain); Divider().overlay(p.border) } } }.frame(maxHeight: 245)
-                Button { showExpired = true } label: { Label("Eventi scaduti", systemImage: "clock.arrow.circlepath").font(.system(size: 11, weight: .bold)).frame(maxWidth: .infinity).padding(.vertical, 10).background(p.gold.opacity(0.17), in: Capsule()) }.foregroundStyle(p.gold)
-            }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 18)).overlay(RoundedRectangle(cornerRadius: 18).stroke(p.border, lineWidth: 0.8))
+                Label("In scadenza", systemImage: "calendar.badge.clock")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(p.gold)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(upcoming.prefix(10)) { e in
+                            Button { detail = e } label: {
+                                CompactRow(entry: e, category: store.category(e), p: p)
+                            }
+                            .buttonStyle(.plain)
+                            Divider().overlay(p.border)
+                        }
+                    }
+                }
+                .frame(maxHeight: .infinity)
+                Button {
+                    showExpired = true
+                } label: {
+                    Label("Eventi scaduti", systemImage: "clock.arrow.circlepath")
+                        .font(.system(size: 11, weight: .bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(p.gold.opacity(0.17), in: Capsule())
+                }
+                .foregroundStyle(p.gold)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity)
+            .frame(height: 340, alignment: .top)
+            .background(p.card, in: RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(p.border, lineWidth: 0.8))
+
             VStack(alignment: .leading, spacing: 8) {
-                Label("Senza data", systemImage: "pin.fill").font(.system(size: 15, weight: .bold)).foregroundStyle(p.gold)
-                ScrollView { VStack(spacing: 0) { ForEach(visible.filter { $0.date == nil }) { e in
-                    HStack(alignment: .top, spacing: 6) {
-                        Button { var copy = e; copy.completed.toggle(); store.update(copy) } label: { Image(systemName: e.completed ? "checkmark.circle.fill" : "circle").foregroundStyle(e.completed ? p.gold : p.secondary) }.buttonStyle(.plain)
-                        Button { detail = e } label: { VStack(alignment: .leading, spacing: 5) { Text(e.title).font(.system(size: 11, weight: .medium)).foregroundStyle(p.primary).multilineTextAlignment(.leading); CategoryPill(category: store.category(e)) } }.buttonStyle(.plain)
-                        Spacer(minLength: 0)
-                    }.padding(.vertical, 9); Divider().overlay(p.border)
-                } } }.frame(maxHeight: 280)
-                Button { editing = nil; showEditor = true } label: { Label("Aggiungi", systemImage: "plus").font(.caption.bold()).frame(maxWidth: .infinity).padding(.vertical, 9).background(p.control, in: Capsule()) }.foregroundStyle(p.gold)
-            }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 18)).overlay(RoundedRectangle(cornerRadius: 18).stroke(p.border, lineWidth: 0.8))
+                Label("Senza data", systemImage: "pin.fill")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(p.gold)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(visible.filter { $0.date == nil }) { e in
+                            HStack(alignment: .top, spacing: 6) {
+                                Button {
+                                    var copy = e
+                                    copy.completed.toggle()
+                                    store.update(copy)
+                                } label: {
+                                    Image(systemName: e.completed ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(e.completed ? p.gold : p.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                Button { detail = e } label: {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text(e.title)
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(p.primary)
+                                            .multilineTextAlignment(.leading)
+                                        CategoryPill(category: store.category(e))
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.vertical, 9)
+                            Divider().overlay(p.border)
+                        }
+                    }
+                }
+                .frame(maxHeight: .infinity)
+                Button {
+                    entryEditorRequest = EntryEditorRequest(entry: nil, defaultDate: selectedDate)
+                } label: {
+                    Label("Aggiungi", systemImage: "plus")
+                        .font(.caption.bold())
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(p.control, in: Capsule())
+                }
+                .foregroundStyle(p.gold)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity)
+            .frame(height: 340, alignment: .top)
+            .background(p.card, in: RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(p.border, lineWidth: 0.8))
         }
     }
 
