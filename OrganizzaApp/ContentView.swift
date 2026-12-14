@@ -165,28 +165,38 @@ struct ContentView: View {
             VStack(spacing: 13) {
                 ZStack {
                     HStack {
-                        Text("Funzioni")
-                            .font(.headline.bold())
-                        Spacer(minLength: 8)
-                        HStack(spacing: 10) {
+                        Button { isHome = true } label: {
+                            Label("Funzioni", systemImage: "chevron.left")
+                                .font(.subheadline.bold())
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(p.control, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer(minLength: 6)
+
+                        HStack(spacing: 8) {
                             Button { showSearch = true } label: {
                                 Image(systemName: "magnifyingglass")
-                                    .font(.system(size: 25, weight: .medium))
-                                    .frame(width: 64, height: 64)
-                                    .background(p.control, in: RoundedRectangle(cornerRadius: 18))
+                                    .font(.system(size: 20, weight: .medium))
+                                    .frame(width: 48, height: 48)
+                                    .background(p.control, in: RoundedRectangle(cornerRadius: 14))
                             }
                             .buttonStyle(.plain)
+
                             Button {
                                 entryEditorRequest = EntryEditorRequest(entry: nil, defaultDate: selectedDate)
                             } label: {
                                 Image(systemName: "plus")
-                                    .font(.system(size: 27, weight: .medium))
-                                    .frame(width: 64, height: 64)
-                                    .background(p.control, in: RoundedRectangle(cornerRadius: 18))
+                                    .font(.system(size: 22, weight: .medium))
+                                    .frame(width: 48, height: 48)
+                                    .background(p.control, in: RoundedRectangle(cornerRadius: 14))
                             }
                             .buttonStyle(.plain)
                         }
                     }
+
                     Button { resetCalendar() } label: {
                         VStack(spacing: 2) {
                             Image(systemName: "calendar").font(.title2)
@@ -194,9 +204,11 @@ struct ContentView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
+                    .allowsHitTesting(false)
                 }
                 .foregroundStyle(p.gold)
-                .frame(height: 72)
+                .frame(height: 56)
                 .padding(.top, 8)
                 HStack {
                     Button { movePeriod(-1) } label: { Image(systemName: "chevron.left") }
@@ -301,7 +313,14 @@ struct ContentView: View {
                     Button("Elimina", role: .destructive) { store.categories.removeAll { $0.id == c.id }; selectedCategories.remove(c.id) }
                 }
             }
-            Button { categoryEditorRequest = CategoryEditorRequest(category: nil) } label: { Image(systemName: "plus").frame(width: 37, height: 37).background(p.card, in: Circle()).overlay(Circle().stroke(p.gold, lineWidth: 1)) }
+            Button { categoryEditorRequest = CategoryEditorRequest(category: nil) } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 34, height: 34)
+                    .background(p.card, in: Circle())
+                    .overlay(Circle().stroke(p.gold, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
         } }.foregroundStyle(p.gold)
     }
 
@@ -375,16 +394,6 @@ struct ContentView: View {
                     }
                 }
                 .frame(maxHeight: .infinity)
-                Button {
-                    entryEditorRequest = EntryEditorRequest(entry: nil, defaultDate: selectedDate)
-                } label: {
-                    Label("Aggiungi", systemImage: "plus")
-                        .font(.caption.bold())
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9)
-                        .background(p.control, in: Capsule())
-                }
-                .foregroundStyle(p.gold)
             }
             .padding(10)
             .frame(maxWidth: .infinity)
@@ -714,7 +723,29 @@ struct EntryEditor: View {
     @State private var recurrence = "Mai"
     @State private var recurrenceEnd = Calendar.current.date(byAdding: .year, value: 1, to: Date()) ?? Date()
     var body: some View { NavigationStack { Form {
-        Section("Dettagli") { TextField("Titolo", text: $title); Picker("Categoria", selection: $categoryID) { ForEach(store.categories) { Text($0.name).tag(Optional($0.id)) } }; Toggle("Con data e orario", isOn: $hasDate); if hasDate { DatePicker("Inizio", selection: $date, displayedComponents: [.date, .hourAndMinute]); DatePicker("Fine", selection: $endDate, displayedComponents: [.date, .hourAndMinute]) }; TextField("Note", text: $notes, axis: .vertical) }
+        Section("Dettagli") {
+            TextField("Titolo", text: $title)
+            Picker("Categoria", selection: $categoryID) {
+                ForEach(store.categories) { Text($0.name).tag(Optional($0.id)) }
+            }
+            Toggle("Con data e orario", isOn: $hasDate)
+            if hasDate {
+                DatePicker(
+                    "Inizio",
+                    selection: Binding(
+                        get: { date },
+                        set: { newStart in
+                            let duration = max(3600, endDate.timeIntervalSince(date))
+                            date = newStart
+                            endDate = newStart.addingTimeInterval(duration)
+                        }
+                    ),
+                    displayedComponents: [.date, .hourAndMinute]
+                )
+                DatePicker("Fine", selection: $endDate, displayedComponents: [.date, .hourAndMinute])
+            }
+            TextField("Note", text: $notes, axis: .vertical)
+        }
         if hasDate {
             Section("Ripetizione") {
                 Picker("Ripeti", selection: $recurrence) {
