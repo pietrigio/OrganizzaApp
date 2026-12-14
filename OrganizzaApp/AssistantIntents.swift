@@ -265,7 +265,9 @@ struct CreateDatedCalendarEntryIntent: AppIntent {
             return .result(dialog: "Non ho creato l'impegno perché manca il titolo.")
         }
 
-        let date = try await $startDate.requestValue("Per quando vuoi fissare \(cleanTitle)?")
+        guard let date = try await $startDate.requestValue("Per quando vuoi fissare \(cleanTitle)?") else {
+            return .result(dialog: "Non ho creato l'impegno perché manca la data.")
+        }
         let message = await MainActor.run { () -> String in
             let store = CalendarStore.shared
             let categoryID = OrganizzaIntentSupport.categoryID(named: "Promemoria", store: store)
