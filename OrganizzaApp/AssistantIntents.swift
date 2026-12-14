@@ -207,7 +207,7 @@ struct CreateCalendarEntryIntent: AppIntent {
     var titleText: String
 
     @Parameter(title: "Data e ora di inizio")
-    var startDate: Date
+    var startDate: Date?
 
     @Parameter(title: "Data e ora di fine")
     var endDate: Date?
@@ -240,6 +240,24 @@ struct CreateCalendarEntryIntent: AppIntent {
             let store = CalendarStore.shared
             let categoryID = OrganizzaIntentSupport.categoryID(named: categoryName, store: store)
             let safeHours = [1, 24, 48, 168].contains(reminderHours) ? reminderHours : 24
+
+            guard let startDate else {
+                guard recurrence == .mai else {
+                    return "Per creare una ripetizione, dimmi anche la data e l'ora di inizio."
+                }
+                let item = CalendarEntry(
+                    title: cleanTitle,
+                    categoryID: categoryID,
+                    date: nil,
+                    endDate: nil,
+                    notes: notes ?? "",
+                    reminderEnabled: reminderEnabled,
+                    reminderHours: safeHours
+                )
+                store.add(item)
+                return "Ho aggiunto \(cleanTitle) senza data."
+            }
+
             let count = OrganizzaIntentSupport.addOccurrences(
                 title: cleanTitle,
                 categoryID: categoryID,
@@ -254,7 +272,7 @@ struct CreateCalendarEntryIntent: AppIntent {
             )
             let dateText = startDate.formatted(date: .complete, time: .shortened)
             if count > 1 {
-                return "Ho aggiunto \(cleanTitle): prima occorrenza \(dateText), con \(count) ripetizioni."
+                return "Ho aggiunto \(cleanTitle): prima occorrenza \(dateText), per un totale di \(count) occorrenze."
             }
             return "Ho aggiunto \(cleanTitle) per \(dateText)."
         }
@@ -274,6 +292,8 @@ struct FindCalendarEntriesIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let query = searchTerm?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let targetDay = day ?? (query.isEmpty ? Date() : nil)
+
         let message = await MainActor.run { () -> String in
             let store = CalendarStore.shared
             let calendar = Calendar.current
@@ -283,22 +303,15 @@ struct FindCalendarEntriesIntent: AppIntent {
                     entry.notes.localizedCaseInsensitiveContains(query)
                 guard matchesText else { return false }
 
-                if let day {
-                    let startOfDay = calendar.startOfDay(for: day)
+                if let targetDay {
+                    let startOfDay = calendar.startOfDay(for: targetDay)
                     let endOfDay = calendar.date(byAdding: .day, value: 1, to: startOfDay) ?? startOfDay
                     guard let eventStart = entry.date else { return false }
                     let eventEnd = entry.endDate ?? eventStart
                     return eventStart < endOfDay && eventEnd >= startOfDay
                 }
 
-                if !query.isEmpty {
-                    return entry.date == nil || (entry.endDate ?? entry.date ?? .distantPast) >= Date()
-                }
-                return false
-            }
-
-            guard day != nil || !query.isEmpty else {
-                return "Dimmi una data oppure il nome dell'impegno che vuoi cercare."
+                return entry.date == nil || (entry.endDate ?? entry.date ?? .distantPast) >= Date()
             }
 
             matches.sort {
@@ -307,7 +320,7 @@ struct FindCalendarEntriesIntent: AppIntent {
                 return left < right
             }
 
-            if day == nil {
+            if targetDay == nil {
                 var seenSeries = Set<UUID>()
                 matches = matches.filter { entry in
                     guard let group = entry.recurrenceGroupID, entry.sourceKind == nil else { return true }
@@ -316,13 +329,30 @@ struct FindCalendarEntriesIntent: AppIntent {
             }
 
             guard !matches.isEmpty else {
-                if let day {
-                    return "Non risultano impegni per il \(day.formatted(date: .complete, time: .omitted))."
+                if let targetDay {
+                    if day == nil && query.isEmpty {
+                        let today = calendar.startOfDay(for: Date())
+                        let nextWeek = calendar.date(byAdding: .day, value: 7, to: today) ?? today
+                        let next = store.entries
+                            .filter { item in
+                                guard let date = item.date else { return false }
+                                return date >= today && date <= nextWeek && !item.completed
+                            }
+                            .sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
+                        if let first = next.first {
+                            return "Oggi non hai impegni. Il prossimo è: \(OrganizzaIntentSupport.format(first, store: store))."
+                        }
+                        return "Oggi non hai impegni e non risultano impegni nei prossimi sette giorni."
+                    }
+                    return "Non risultano impegni per il \(targetDay.formatted(date: .complete, time: .omitted))."
                 }
                 return "Non trovo impegni corrispondenti a \(query)."
             }
 
             let shown = matches.prefix(8).map { OrganizzaIntentSupport.format($0, store: store) }
+            if day == nil && query.isEmpty {
+                return "Oggi hai \(matches.count) impegni. \(shown.joined(separator: ". "))."
+            }
             if matches.count == 1 {
                 return "Ho trovato: \(shown[0])."
             }
