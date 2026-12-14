@@ -1,6 +1,7 @@
 import SwiftUI
 import UserNotifications
 import EventKit
+import Contacts
 
 struct AppCategory: Identifiable, Codable, Hashable {
     var id = UUID()
@@ -120,7 +121,6 @@ struct ContentView: View {
                         VStack(spacing: 2) { Image(systemName: "calendar").font(.title2); Text("Calendario").font(.headline.bold()) }
                     }.buttonStyle(.plain)
                     Spacer()
-                    Button { Task { await importAppleData() } } label: { Image(systemName: importingAppleData ? "hourglass" : "square.and.arrow.down").font(.title2) }.disabled(importingAppleData)
                     Button { showSearch = true } label: { Image(systemName: "magnifyingglass").font(.title2) }
                     Button { editing = nil; showEditor = true } label: { Image(systemName: "plus").font(.title2) }
                 }.foregroundStyle(p.gold).padding(.top, 8)
@@ -301,6 +301,8 @@ struct ContentView: View {
             let appleEvents = eventStore.events(matching: predicate)
             let eventCategory = ensureCategory("Calendario Apple", in: &store.categories, color: "4F9DA6")
             for event in appleEvents {
+                // I compleanni arrivano dalla Rubrica, non dal Calendario Apple.
+                if event.calendar.title.localizedCaseInsensitiveContains("compleann") { continue }
                 guard let identifier = event.eventIdentifier,
                       !store.entries.contains(where: { $0.sourceKind == "event" && $0.sourceIdentifier == identifier }) else { continue }
                 let item = CalendarEntry(
@@ -349,8 +351,38 @@ struct ContentView: View {
             failures.append("Promemoria: accesso non concesso o importazione non riuscita.")
         }
 
+        var importedBirthdays = 0
+        do {
+            let contactsStore = CNContactStore()
+            try await contactsStore.requestAccess(for: .contacts)
+            let keys: [CNKeyDescriptor] = [CNContactIdentifierKey as CNKeyDescriptor, CNContactGivenNameKey as CNKeyDescriptor, CNContactFamilyNameKey as CNKeyDescriptor, CNContactBirthdayKey as CNKeyDescriptor]
+            let request = CNContactFetchRequest(keysToFetch: keys)
+            let birthdayCategory = ensureCategory("Compleanni", in: &store.categories, color: "D98AA7")
+            let currentYear = Calendar.current.component(.year, from: Date())
+            try contactsStore.enumerateContacts(with: request) { contact, _ in
+                guard let birthday = contact.birthday,
+                      let month = birthday.month, let day = birthday.day else { return }
+                let fullName = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
+                guard !fullName.isEmpty else { return }
+                for year in currentYear...(currentYear + 5) {
+                    var components = DateComponents()
+                    components.year = year
+                    components.month = month
+                    components.day = day
+                    guard let birthdayDate = Calendar.current.date(from: components) else { continue }
+                    let sourceID = "\(contact.identifier)-\(year)"
+                    if store.entries.contains(where: { $0.sourceKind == "birthday" && $0.sourceIdentifier == sourceID }) { continue }
+                    let item = CalendarEntry(title: "Compleanno di \(fullName)", categoryID: birthdayCategory, date: birthdayDate, endDate: birthdayDate, sourceIdentifier: sourceID, sourceKind: "birthday")
+                    store.entries.append(item)
+                    importedBirthdays += 1
+                }
+            }
+        } catch {
+            failures.append("Rubrica: accesso non concesso o importazione dei compleanni non riuscita.")
+        }
+
         store.persist()
-        var result = "Importati $importedEvents eventi e $importedReminders promemoria. Gli elementi già importati non sono stati duplicati."
+        var result = "Importati $importedEvents eventi, $importedReminders promemoria e $importedBirthdays compleanni (ripetuti ogni anno per i prossimi 6 anni). Gli elementi già importati non sono stati duplicati."
         if !failures.isEmpty { result += "\n" + failures.joined(separator: "\n") }
         result += "\n\nL'importazione è unidirezionale: le modifiche in Organizza non modificano le app Apple originali."
         importMessage = result
