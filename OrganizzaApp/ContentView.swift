@@ -493,7 +493,7 @@ struct ContentView: View {
                 let old = previous[identifier]
                 return CalendarEntry(
                     id: old?.id ?? UUID(),
-                    title: event.title?.isEmpty == false ? event.title : "Evento senza titolo",
+                    title: event.title?.isEmpty == false ? event.title! : "Evento senza titolo",
                     categoryID: old?.categoryID ?? eventCategory,
                     date: event.startDate,
                     endDate: event.endDate,
@@ -509,7 +509,7 @@ struct ContentView: View {
             store.entries.removeAll { $0.sourceKind == "event" }
             store.entries.append(contentsOf: imported)
         } catch {
-            print("Organizza: sincronizzazione Apple Calendar non riuscita: \\(error)")
+            print("Organizza: sincronizzazione Apple Calendar non riuscita: \(error)")
         }
 
         // Apple Reminders: preserve custom category and apply a 24-hour notification
@@ -556,7 +556,7 @@ struct ContentView: View {
                 store.update(item)
             }
         } catch {
-            print("Organizza: sincronizzazione Promemoria non riuscita: \\(error)")
+            print("Organizza: sincronizzazione Promemoria non riuscita: \(error)")
         }
 
         do {
