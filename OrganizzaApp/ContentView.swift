@@ -255,11 +255,12 @@ struct ContentView: View {
     private var upcoming: [CalendarEntry] {
         let cal = Calendar.current
         let now = Date()
-        let sevenDaysAgo = cal.date(byAdding: .day, value: -7, to: now) ?? now
+        let sevenDaysAhead = cal.date(byAdding: .day, value: 7, to: now) ?? now
         return visible.filter { item in
             guard let startDate = item.date else { return false }
             let deadline = item.endDate ?? startDate
-            return startDate >= sevenDaysAgo && deadline >= now && !item.completed
+            // Entra sette giorni prima dell'inizio e resta visibile fino alla fine effettiva.
+            return startDate <= sevenDaysAhead && deadline >= now && !item.completed
         }.sorted { ($0.endDate ?? $0.date ?? .distantFuture) < ($1.endDate ?? $1.date ?? .distantFuture) }
     }
     private func entries(on date: Date) -> [CalendarEntry] {
