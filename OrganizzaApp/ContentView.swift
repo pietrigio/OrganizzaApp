@@ -44,6 +44,9 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
             categories = [AppCategory(name: "Predefinito", hex: "8B929B"), AppCategory(name: "Università", hex: "3988DB"), AppCategory(name: "Viaggi", hex: "D6A64B"), AppCategory(name: "Svago", hex: "A875C9"), AppCategory(name: "Lavoro", hex: "42A878"), AppCategory(name: "Promemoria", hex: "E56A63"), AppCategory(name: "Personale", hex: "8B929B"), AppCategory(name: "Compleanni", hex: "D98AA7")]
         }
         if let data = d.data(forKey: entryKey), let value = try? JSONDecoder().decode([CalendarEntry].self, from: data) { entries = value } else { entries = [] }
+        if !categories.contains(where: { $0.name == "Predefinito" }) {
+            categories.insert(AppCategory(name: "Predefinito", hex: "8B929B"), at: 0)
+        }
     }
     func ensureDefaultCategory() -> UUID {
         if let existing = categories.first(where: { $0.name == "Predefinito" }) { return existing.id }
@@ -344,7 +347,7 @@ struct ContentView: View {
                 .overlay(Capsule().stroke(Color(hex: c.hex).opacity(0.65), lineWidth: 1))
                 .contextMenu {
                     Button("Modifica") { categoryEditorRequest = CategoryEditorRequest(category: c) }
-                    Button("Elimina", role: .destructive) { let fallback = store.ensureDefaultCategory(); for index in store.entries.indices where store.entries[index].categoryID == c.id { store.entries[index].categoryID = fallback }; store.categories.removeAll { $0.id == c.id }; selectedCategories.remove(c.id) }
+                    Button("Elimina", role: .destructive) { let fallback = store.ensureDefaultCategory(); for index in store.entries.indices where store.entries[index].categoryID == c.id { store.entries[index].categoryID = fallback }; store.categories.removeAll { $0.id == c.id }; selectedCategories.remove(c.id) }.disabled(c.name == "Predefinito")
                 }
             }
             Button { categoryEditorRequest = CategoryEditorRequest(category: nil) } label: {
@@ -487,7 +490,7 @@ struct ContentView: View {
             let endDate = Calendar.current.date(byAdding: .year, value: 2, to: now) ?? now
             let predicate = eventStore.predicateForEvents(withStart: startDate, end: endDate, calendars: nil)
             let events = eventStore.events(matching: predicate)
-            let eventCategory = ensureCategory("Apple Calendar", in: &store.categories, color: "5488C7")
+            let eventCategory = store.ensureDefaultCategory()
             let previous = Dictionary(
                 store.entries.filter { $0.sourceKind == "event" }.compactMap { item in
                     item.sourceIdentifier.map { ($0, item) }
