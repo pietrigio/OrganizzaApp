@@ -208,7 +208,7 @@ struct CreateCalendarEntryIntent: AppIntent {
     var titleText: String
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Aggiungi un impegno")
+        Summary("Aggiungi \(\.$titleText)")
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -253,7 +253,7 @@ struct CreateDatedCalendarEntryIntent: AppIntent {
     var startDate: Date?
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Pianifica un impegno")
+        Summary("Pianifica \(\.$titleText)")
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -271,7 +271,7 @@ struct CreateDatedCalendarEntryIntent: AppIntent {
             let store = CalendarStore.shared
             let categoryID = OrganizzaIntentSupport.categoryID(named: "Promemoria", store: store)
             let item = CalendarEntry(
-                title: cleanTitle,
+                title: finalTitle,
                 categoryID: categoryID,
                 date: date,
                 endDate: date.addingTimeInterval(3600),
@@ -656,8 +656,8 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
             AppShortcut(
                 intent: CreateCalendarEntryIntent(),
                 phrases: [
-                    "Aggiungi un impegno in \(.applicationName)",
-                    "Crea un evento in \(.applicationName)"
+                    "Aggiungi \(\.$titleText) in \(.applicationName)",
+                    "Crea \(\.$titleText) in \(.applicationName)"
                 ],
                 shortTitle: "Aggiungi impegno",
                 systemImageName: "calendar.badge.plus"
@@ -665,8 +665,8 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
             AppShortcut(
                 intent: CreateDatedCalendarEntryIntent(),
                 phrases: [
-                    "Pianifica un impegno in \(.applicationName)",
-                    "Aggiungi un impegno con data in \(.applicationName)"
+                    "Pianifica \(\.$titleText) in \(.applicationName)",
+                    "Fissa \(\.$titleText) in \(.applicationName)"
                 ],
                 shortTitle: "Pianifica impegno",
                 systemImageName: "calendar.badge.plus"
