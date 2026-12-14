@@ -351,11 +351,7 @@ struct ContentView: View {
 
         do {
             let contactsStore = CNContactStore()
-            if #available(iOS 18.0, *) {
-                try await contactsStore.requestFullAccessToContacts()
-            } else {
-                try await contactsStore.requestAccess(for: .contacts)
-            }
+            try await contactsStore.requestAccess(for: .contacts)
 
             let keys: [CNKeyDescriptor] = [
                 CNContactIdentifierKey as CNKeyDescriptor,
@@ -375,7 +371,6 @@ struct ContentView: View {
             }
 
             var synchronizedBirthdays: [CalendarEntry] = []
-            var groupIDs: [String: UUID] = [:]
             try contactsStore.enumerateContacts(with: request) { contact, _ in
                 guard let birthday = contact.birthday,
                       let month = birthday.month,
@@ -390,7 +385,6 @@ struct ContentView: View {
                     $0.key.hasPrefix("\(contactID)-")
                 }?.value
                 let groupID = matchingOld?.recurrenceGroupID ?? UUID()
-                groupIDs[contactID] = groupID
 
                 for year in currentYear...(currentYear + 9) {
                     var components = DateComponents()
