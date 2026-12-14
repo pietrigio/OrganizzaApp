@@ -21,6 +21,9 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     var completed = false
     var sourceIdentifier: String? = nil
     var sourceKind: String? = nil
+    var recurrenceGroupID: UUID? = nil
+    var recurrenceFrequency: String? = nil
+    var recurrenceEnd: Date? = nil
 }
 
 @MainActor final class CalendarStore: ObservableObject {
@@ -231,7 +234,7 @@ struct ContentView: View {
         HStack(alignment: .top, spacing: 9) {
             VStack(alignment: .leading, spacing: 8) {
                 Label("In scadenza", systemImage: "calendar.badge.clock").font(.system(size: 15, weight: .bold)).foregroundStyle(p.gold)
-                Text("Questa settimana").font(.caption2).foregroundStyle(p.secondary)
+                Text("Da 7 giorni prima fino alla fine dell'impegno").font(.caption2).foregroundStyle(p.secondary)
                 ScrollView { VStack(spacing: 0) { ForEach(upcoming.prefix(10)) { e in Button { detail = e } label: { CompactRow(entry: e, category: store.category(e), p: p) }.buttonStyle(.plain); Divider().overlay(p.border) } } }.frame(maxHeight: 245)
                 Button { showExpired = true } label: { Label("Eventi scaduti", systemImage: "clock.arrow.circlepath").font(.system(size: 11, weight: .bold)).frame(maxWidth: .infinity).padding(.vertical, 10).background(p.gold.opacity(0.17), in: Capsule()) }.foregroundStyle(p.gold)
             }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 18)).overlay(RoundedRectangle(cornerRadius: 18).stroke(p.border, lineWidth: 0.8))
@@ -252,12 +255,11 @@ struct ContentView: View {
     private var upcoming: [CalendarEntry] {
         let cal = Calendar.current
         let now = Date()
-        let start = cal.dateInterval(of: .weekOfYear, for: now)?.start ?? now
-        let end = cal.date(byAdding: .day, value: 7, to: start) ?? now
+        let sevenDaysAgo = cal.date(byAdding: .day, value: -7, to: now) ?? now
         return visible.filter { item in
             guard let startDate = item.date else { return false }
             let deadline = item.endDate ?? startDate
-            return startDate < end && deadline >= now && !item.completed
+            return startDate >= sevenDaysAgo && deadline >= now && !item.completed
         }.sorted { ($0.endDate ?? $0.date ?? .distantFuture) < ($1.endDate ?? $1.date ?? .distantFuture) }
     }
     private func entries(on date: Date) -> [CalendarEntry] {
@@ -287,45 +289,18 @@ struct ContentView: View {
         guard !importingAppleData else { return }
         importingAppleData = true
         defer { importingAppleData = false }
-
         let eventStore = EKEventStore()
-        var importedEvents = 0
         var importedReminders = 0
+        var importedBirthdays = 0
         var failures: [String] = []
 
-        do {
-            try await eventStore.requestFullAccessToEvents()
-            let start = Calendar.current.date(byAdding: .year, value: -1, to: Date()) ?? Date.distantPast
-            let end = Calendar.current.date(byAdding: .year, value: 5, to: Date()) ?? Date.distantFuture
-            let predicate = eventStore.predicateForEvents(withStart: start, end: end, calendars: nil)
-            let appleEvents = eventStore.events(matching: predicate)
-            let eventCategory = ensureCategory("Calendario Apple", in: &store.categories, color: "4F9DA6")
-            for event in appleEvents {
-                // I compleanni arrivano dalla Rubrica, non dal Calendario Apple.
-                if event.calendar.title.localizedCaseInsensitiveContains("compleann") { continue }
-                guard let identifier = event.eventIdentifier,
-                      !store.entries.contains(where: { $0.sourceKind == "event" && $0.sourceIdentifier == identifier }) else { continue }
-                let item = CalendarEntry(
-                    title: event.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? event.title! : "Evento senza titolo",
-                    categoryID: eventCategory,
-                    date: event.startDate,
-                    endDate: event.endDate,
-                    notes: event.notes ?? "",
-                    sourceIdentifier: identifier,
-                    sourceKind: "event"
-                )
-                store.entries.append(item)
-                importedEvents += 1
-            }
-        } catch {
-            failures.append("Calendario: accesso non concesso o importazione non riuscita.")
-        }
+        // Rimuove gli elementi importati dalle vecchie versioni dal Calendario Apple.
+        store.entries.removeAll { $0.sourceKind == "event" || $0.sourceKind == "birthday" }
 
         do {
             try await eventStore.requestFullAccessToReminders()
             let reminders: [EKReminder] = await withCheckedContinuation { continuation in
-                let predicate = eventStore.predicateForReminders(in: nil)
-                eventStore.fetchReminders(matching: predicate) { values in
+                eventStore.fetchReminders(matching: eventStore.predicateForReminders(in: nil)) { values in
                     continuation.resume(returning: values ?? [])
                 }
             }
@@ -334,24 +309,18 @@ struct ContentView: View {
                 let identifier = reminder.calendarItemIdentifier
                 guard !store.entries.contains(where: { $0.sourceKind == "reminder" && $0.sourceIdentifier == identifier }) else { continue }
                 let dueDate = reminder.dueDateComponents.flatMap { Calendar.current.date(from: $0) }
-                let item = CalendarEntry(
+                store.entries.append(CalendarEntry(
                     title: reminder.title.isEmpty ? "Promemoria senza titolo" : reminder.title,
                     categoryID: reminderCategory,
-                    date: dueDate,
-                    endDate: dueDate,
-                    notes: reminder.notes ?? "",
-                    completed: reminder.isCompleted,
-                    sourceIdentifier: identifier,
-                    sourceKind: "reminder"
-                )
-                store.entries.append(item)
+                    date: dueDate, endDate: dueDate, notes: reminder.notes ?? "",
+                    completed: reminder.isCompleted, sourceIdentifier: identifier, sourceKind: "reminder"
+                ))
                 importedReminders += 1
             }
         } catch {
             failures.append("Promemoria: accesso non concesso o importazione non riuscita.")
         }
 
-        var importedBirthdays = 0
         do {
             let contactsStore = CNContactStore()
             try await contactsStore.requestAccess(for: .contacts)
@@ -360,31 +329,27 @@ struct ContentView: View {
             let birthdayCategory = ensureCategory("Compleanni", in: &store.categories, color: "D98AA7")
             let currentYear = Calendar.current.component(.year, from: Date())
             try contactsStore.enumerateContacts(with: request) { contact, _ in
-                guard let birthday = contact.birthday,
-                      let month = birthday.month, let day = birthday.day else { return }
-                let fullName = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
-                guard !fullName.isEmpty else { return }
-                for year in currentYear...(currentYear + 5) {
+                guard let birthday = contact.birthday, let month = birthday.month, let day = birthday.day else { return }
+                let name = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
+                guard !name.isEmpty else { return }
+                let groupID = UUID()
+                for year in currentYear...(currentYear + 9) {
                     var components = DateComponents()
-                    components.year = year
-                    components.month = month
-                    components.day = day
-                    guard let birthdayDate = Calendar.current.date(from: components) else { continue }
+                    components.year = year; components.month = month; components.day = day
+                    guard let date = Calendar.current.date(from: components) else { continue }
                     let sourceID = "\(contact.identifier)-\(year)"
-                    if store.entries.contains(where: { $0.sourceKind == "birthday" && $0.sourceIdentifier == sourceID }) { continue }
-                    let item = CalendarEntry(title: "Compleanno di \(fullName)", categoryID: birthdayCategory, date: birthdayDate, endDate: birthdayDate, sourceIdentifier: sourceID, sourceKind: "birthday")
-                    store.entries.append(item)
+                    guard !store.entries.contains(where: { $0.sourceKind == "birthday" && $0.sourceIdentifier == sourceID }) else { continue }
+                    store.entries.append(CalendarEntry(title: "Compleanno di \(name)", categoryID: birthdayCategory, date: date, endDate: date, sourceIdentifier: sourceID, sourceKind: "birthday", recurrenceGroupID: groupID, recurrenceFrequency: "Annuale"))
                     importedBirthdays += 1
                 }
             }
         } catch {
             failures.append("Rubrica: accesso non concesso o importazione dei compleanni non riuscita.")
         }
-
         store.persist()
-        var result = "Importati $importedEvents eventi, $importedReminders promemoria e $importedBirthdays compleanni (ripetuti ogni anno per i prossimi 6 anni). Gli elementi già importati non sono stati duplicati."
+        var result = "Importati \(importedReminders) promemoria e \(importedBirthdays) compleanni dalla Rubrica. Nessun evento del Calendario Apple viene importato."
         if !failures.isEmpty { result += "\n" + failures.joined(separator: "\n") }
-        result += "\n\nL'importazione è unidirezionale: le modifiche in Organizza non modificano le app Apple originali."
+        result += "\n\nL'importazione è unidirezionale."
         importMessage = result
         showImportMessage = true
     }
@@ -548,12 +513,55 @@ struct Tile: View { let title: String; let subtitle: String; let icon: String; l
 struct EntryEditor: View {
     @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let entry: CalendarEntry?; let defaultDate: Date; let palette: Palette
     @State private var title = ""; @State private var categoryID: UUID?; @State private var hasDate = true; @State private var date = Date(); @State private var endDate = Date().addingTimeInterval(3600); @State private var notes = ""; @State private var notify = false; @State private var hours = 24
+    @State private var recurrence = "Mai"
+    @State private var recurrenceEnd = Calendar.current.date(byAdding: .year, value: 1, to: Date()) ?? Date()
     var body: some View { NavigationStack { Form {
         Section("Dettagli") { TextField("Titolo", text: $title); Picker("Categoria", selection: $categoryID) { ForEach(store.categories) { Text($0.name).tag(Optional($0.id)) } }; Toggle("Con data e orario", isOn: $hasDate); if hasDate { DatePicker("Inizio", selection: $date, displayedComponents: [.date, .hourAndMinute]); DatePicker("Fine", selection: $endDate, displayedComponents: [.date, .hourAndMinute]) }; TextField("Note", text: $notes, axis: .vertical) }
+        if hasDate {
+            Section("Ripetizione") {
+                Picker("Ripeti", selection: $recurrence) {
+                    Text("Mai").tag("Mai"); Text("Ogni giorno").tag("Giornaliera"); Text("Ogni settimana").tag("Settimanale"); Text("Ogni mese").tag("Mensile"); Text("Ogni anno").tag("Annuale")
+                }
+                if recurrence != "Mai" { DatePicker("Ripeti fino al", selection: $recurrenceEnd, in: date..., displayedComponents: .date) }
+            }
+        }
         Section("Notifiche") { Toggle("Avvisami in anticipo", isOn: $notify); if notify { Picker("Anticipo", selection: $hours) { Text("1 ora").tag(1); Text("24 ore").tag(24); Text("48 ore").tag(48); Text("1 settimana").tag(168) } } }
     }.navigationTitle(entry == nil ? "Nuovo impegno" : "Modifica impegno").navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annulla") { dismiss() } }; ToolbarItem(placement: .confirmationAction) { Button("Salva") { save() }.disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || categoryID == nil) } }.onAppear { load() } }.tint(palette.gold) }
-    private func load() { if let e = entry { title = e.title; categoryID = e.categoryID; hasDate = e.date != nil; date = e.date ?? defaultDate; endDate = e.endDate ?? date.addingTimeInterval(3600); notes = e.notes; notify = e.reminderEnabled; hours = e.reminderHours } else { categoryID = store.categories.first?.id; date = defaultDate; endDate = defaultDate.addingTimeInterval(3600) } }
-    private func save() { let e = CalendarEntry(id: entry?.id ?? UUID(), title: title.trimmingCharacters(in: .whitespaces), categoryID: categoryID!, date: hasDate ? date : nil, endDate: hasDate ? endDate : nil, notes: notes, reminderEnabled: notify, reminderHours: hours, completed: entry?.completed ?? false); if entry == nil { store.add(e) } else { store.update(e) }; dismiss() }
+    private func load() {
+        if let e = entry {
+            title = e.title; categoryID = e.categoryID; hasDate = e.date != nil
+            date = e.date ?? defaultDate; endDate = e.endDate ?? date.addingTimeInterval(3600)
+            notes = e.notes; notify = e.reminderEnabled; hours = e.reminderHours
+            recurrence = e.recurrenceFrequency ?? "Mai"
+            recurrenceEnd = e.recurrenceEnd ?? Calendar.current.date(byAdding: .year, value: 1, to: date) ?? date
+        } else {
+            categoryID = store.categories.first?.id; date = defaultDate; endDate = defaultDate.addingTimeInterval(3600)
+            recurrenceEnd = Calendar.current.date(byAdding: .year, value: 1, to: defaultDate) ?? defaultDate
+        }
+    }
+    private func save() {
+        let groupID = entry?.recurrenceGroupID ?? (recurrence == "Mai" ? nil : UUID())
+        if let groupID { store.entries.removeAll { $0.recurrenceGroupID == groupID } }
+        let base = CalendarEntry(id: entry?.id ?? UUID(), title: title.trimmingCharacters(in: .whitespaces), categoryID: categoryID!, date: hasDate ? date : nil, endDate: hasDate ? endDate : nil, notes: notes, reminderEnabled: notify, reminderHours: hours, completed: entry?.completed ?? false, recurrenceGroupID: groupID, recurrenceFrequency: recurrence == "Mai" ? nil : recurrence, recurrenceEnd: recurrence == "Mai" ? nil : recurrenceEnd)
+        guard hasDate, recurrence != "Mai", let groupID else {
+            if entry == nil { store.add(base) } else { store.update(base) }
+            dismiss(); return
+        }
+        var cursor = date
+        var first = true
+        let cal = Calendar.current
+        while cursor <= recurrenceEnd {
+            let duration = (endDate.timeIntervalSince(date))
+            let occurrenceEnd = cursor.addingTimeInterval(duration)
+            let occurrence = CalendarEntry(id: first ? base.id : UUID(), title: base.title, categoryID: base.categoryID, date: cursor, endDate: occurrenceEnd, notes: base.notes, reminderEnabled: base.reminderEnabled, reminderHours: base.reminderHours, completed: false, recurrenceGroupID: groupID, recurrenceFrequency: recurrence, recurrenceEnd: recurrenceEnd)
+            store.entries.append(occurrence)
+            first = false
+            let component: Calendar.Component = recurrence == "Giornaliera" ? .day : recurrence == "Settimanale" ? .weekOfYear : recurrence == "Mensile" ? .month : .year
+            guard let next = cal.date(byAdding: component, value: 1, to: cursor), next > cursor else { break }
+            cursor = next
+        }
+        dismiss()
+    }
 }
 
 struct EntryDetail: View {
