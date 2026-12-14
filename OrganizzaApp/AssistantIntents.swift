@@ -204,20 +204,23 @@ struct CreateCalendarEntryIntent: AppIntent {
     static var title: LocalizedStringResource = "Aggiungi impegno senza data"
     static var description = IntentDescription("Aggiunge un impegno senza data a Organizza.")
 
-    @Parameter(title: "Titolo")
+    @Parameter(title: "Titolo", default: "")
     var titleText: String
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Aggiungi un impegno") {
-            \.$titleText
-        }
+        Summary("Aggiungi un impegno")
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let cleanTitle = titleText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTitle.isEmpty else {
-            return .result(dialog: "Dimmi il titolo dell'impegno da aggiungere.")
+        var cleanTitle = titleText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanTitle.isEmpty {
+            cleanTitle = try await $titleText.requestValue("Quale impegno vuoi aggiungere senza data?")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        guard !cleanTitle.isEmpty else {
+            return .result(dialog: "Non ho aggiunto nulla perché manca il titolo.")
+        }
+
         let message = await MainActor.run { () -> String in
             let store = CalendarStore.shared
             let categoryID = OrganizzaIntentSupport.categoryID(named: "Promemoria", store: store)
@@ -239,46 +242,48 @@ struct CreateCalendarEntryIntent: AppIntent {
 
 struct CreateDatedCalendarEntryIntent: AppIntent {
     static var openAppWhenRun: Bool = true
-    static var title: LocalizedStringResource = "Aggiungi impegno con data"
+    static var title: LocalizedStringResource = "Pianifica impegno"
     static var description = IntentDescription("Crea un impegno in Organizza con data e ora.")
 
-    @Parameter(title: "Titolo")
+    @Parameter(title: "Titolo", default: "")
     var titleText: String
 
     @Parameter(title: "Data e ora")
-    var startDate: Date
+    var startDate: Date?
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Pianifica un impegno") {
-            \.$titleText
-            \.$startDate
-        }
+        Summary("Pianifica un impegno")
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let cleanTitle = titleText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTitle.isEmpty else {
-            return .result(dialog: "Dimmi il titolo dell'impegno.")
+        var cleanTitle = titleText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanTitle.isEmpty {
+            cleanTitle = try await $titleText.requestValue("Qual è il titolo dell'impegno?")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        guard !cleanTitle.isEmpty else {
+            return .result(dialog: "Non ho creato l'impegno perché manca il titolo.")
+        }
+
+        let date = try await $startDate.requestValue("Per quando vuoi fissare \(cleanTitle)?")
         let message = await MainActor.run { () -> String in
             let store = CalendarStore.shared
             let categoryID = OrganizzaIntentSupport.categoryID(named: "Promemoria", store: store)
             let item = CalendarEntry(
                 title: cleanTitle,
                 categoryID: categoryID,
-                date: startDate,
-                endDate: startDate.addingTimeInterval(3600),
+                date: date,
+                endDate: date.addingTimeInterval(3600),
                 notes: "",
                 reminderEnabled: false,
                 reminderHours: 24
             )
             store.add(item)
-            return "Ho aggiunto \(cleanTitle) in Organizza per \(startDate.formatted(date: .complete, time: .shortened))."
+            return "Ho aggiunto \(cleanTitle) in Organizza per \(date.formatted(date: .complete, time: .shortened))."
         }
         return .result(dialog: "\(message)")
     }
 }
-
 
 struct FindCalendarEntriesIntent: AppIntent {
     static var openAppWhenRun: Bool = true
