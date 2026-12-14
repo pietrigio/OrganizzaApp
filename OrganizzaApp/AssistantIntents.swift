@@ -154,7 +154,6 @@ private enum OrganizzaIntentSupport {
         let groupID = repeating ? UUID() : nil
         let duration = max(3600, (endDate ?? startDate.addingTimeInterval(3600)).timeIntervalSince(startDate))
         var cursor = startDate
-        var isFirst = true
         var count = 0
 
         repeat {
@@ -173,7 +172,6 @@ private enum OrganizzaIntentSupport {
             )
             store.add(occurrence)
             count += 1
-            isFirst = false
 
             guard repeating else { break }
             let component: Calendar.Component
@@ -397,15 +395,12 @@ struct UpdateCalendarEntryIntent: AppIntent {
                 )
                 let newStart = newDate ?? originalStart
                 let oldEnd = first.endDate ?? originalStart.addingTimeInterval(3600)
-                let duration = max(3600, (newEndDate ?? oldEnd).timeIntervalSince(newDate ?? originalStart))
+                let defaultDuration = max(3600, oldEnd.timeIntervalSince(originalStart))
+                let duration = newEndDate.map { max(3600, $0.timeIntervalSince(newDate ?? originalStart)) } ?? defaultDuration
                 let reminderEnabled = newReminderEnabled ?? first.reminderEnabled
                 let notes = newNotes ?? first.notes
 
                 store.delete(selected)
-                guard let groupID = selected.recurrenceGroupID else {
-                    return "Non riesco a identificare la serie."
-                }
-
                 var cursor = newStart
                 var firstOccurrence = true
                 var created = 0
@@ -482,7 +477,7 @@ struct DeleteCalendarEntryIntent: AppIntent {
         }
 
         try await requestConfirmation(
-            actionName: .delete,
+            actionName: .custom(acceptLabel: "Elimina", acceptAlternatives: [], denyLabel: "Annulla", denyAlternatives: [], destructive: true),
             dialog: "Vuoi eliminare \(details.0)\(details.1 ? " e tutte le sue ripetizioni" : "")?"
         )
 
