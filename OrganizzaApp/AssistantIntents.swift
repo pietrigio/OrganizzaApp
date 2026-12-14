@@ -208,7 +208,7 @@ struct CreateCalendarEntryIntent: AppIntent {
     var titleText: String
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Aggiungi l'impegno \\.$titleText")
+        Summary("Aggiungi l'impegno \.$titleText")
     }
 
     @Parameter(title: "Data e ora di inizio")
@@ -298,8 +298,8 @@ struct FindCalendarEntriesIntent: AppIntent {
 
     static var parameterSummary: some ParameterSummary {
         Summary("Cerca gli impegni") {
-            \\.$day
-            \\.$searchTerm
+            \.$day
+            \.$searchTerm
         }
     }
 
@@ -408,14 +408,14 @@ struct UpdateCalendarEntryIntent: AppIntent {
     var entireSeries: Bool
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Modifica \\(\\.$entry)") {
-            \\.$newTitle
-            \\.$newDate
-            \\.$newEndDate
-            \\.$newNotes
-            \\.$newCategory
-            \\.$newReminderEnabled
-            \\.$newReminderHours
+        Summary("Modifica \(\.$entry)") {
+            \.$newTitle
+            \.$newDate
+            \.$newEndDate
+            \.$newNotes
+            \.$newCategory
+            \.$newReminderEnabled
+            \.$newReminderHours
         }
     }
 
@@ -524,7 +524,7 @@ struct UpdateCalendarEntryIntent: AppIntent {
 struct DeleteCalendarEntryIntent: AppIntent {
     static var openAppWhenRun: Bool = true
     static var parameterSummary: some ParameterSummary {
-        Summary("Elimina \\(\\.$entry)")
+        Summary("Elimina \(\.$entry)")
     }
     static var title: LocalizedStringResource = "Elimina impegno"
     static var description = IntentDescription("Elimina un impegno da Organizza. Se è ricorrente, elimina tutta la serie.")
@@ -575,8 +575,8 @@ struct DeleteCalendarEntryIntent: AppIntent {
 struct CompleteCalendarEntryIntent: AppIntent {
     static var openAppWhenRun: Bool = true
     static var parameterSummary: some ParameterSummary {
-        Summary("Completa \\(\\.$entry)") {
-            \\.$entireSeries
+        Summary("Completa \(\.$entry)") {
+            \.$entireSeries
         }
     }
     static var title: LocalizedStringResource = "Completa impegno"
