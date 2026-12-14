@@ -808,7 +808,7 @@ struct Tile: View { let title: String; let subtitle: String; let icon: String; l
 }
 
 struct ImportReviewView: View {
-    @Environment(\\.dismiss) private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: CalendarStore
     let palette: Palette
 
