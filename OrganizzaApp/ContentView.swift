@@ -112,13 +112,11 @@ struct ContentView: View {
                     Button { editing = nil; showEditor = true } label: { Image(systemName: "plus").font(.title2) }
                 }.foregroundStyle(p.gold).padding(.top, 8)
                 HStack {
-                    Button { shiftMonth(-1) } label: { Image(systemName: "chevron.left") }
+                    Button { movePeriod(-1) } label: { Image(systemName: "chevron.left") }
                     Spacer()
-                    Text(monthTitle(month)).font(.system(size: 24, weight: .bold, design: .rounded))
+                    Text(periodTitle).font(.system(size: 24, weight: .bold, design: .rounded))
                     Spacer()
-                    Menu { Picker("Vista", selection: $mode) { Text("Mese").tag("Mese"); Text("Settimana").tag("Settimana"); Text("Giorno").tag("Giorno") } } label: {
-                        HStack(spacing: 10) { Image(systemName: mode == "Mese" ? "calendar" : mode == "Settimana" ? "rectangle.split.3x1" : "list.bullet"); Image(systemName: "chevron.down").font(.caption) }.padding(10).background(p.control, in: Capsule())
-                    }
+                    Button { movePeriod(1) } label: { Image(systemName: "chevron.right") }
                 }.foregroundStyle(p.primary).padding(.horizontal, 8)
                 if mode == "Mese" { monthGrid } else if mode == "Settimana" { weekView } else { dayView }
                 categoryStrip
@@ -139,7 +137,21 @@ struct ContentView: View {
             }
             HStack {
                 Button("Oggi") { selectedDate = Calendar.current.startOfDay(for: Date()); month = Calendar.current.dateInterval(of: .month, for: Date())?.start ?? Date() }
-                Spacer(); Button { mode = "Mese" } label: { Image(systemName: "calendar") }; Button { mode = "Giorno" } label: { Image(systemName: "tray.full") }
+                Spacer()
+                Menu {
+                    Picker("Visualizzazione", selection: $mode) {
+                        Text("Mese").tag("Mese")
+                        Text("Settimana").tag("Settimana")
+                        Text("Giorno").tag("Giorno")
+                    }
+                    DatePicker("Vai alla data", selection: $selectedDate, displayedComponents: .date)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: mode == "Mese" ? "calendar" : mode == "Settimana" ? "rectangle.split.3x1" : "list.bullet")
+                        Text(mode)
+                        Image(systemName: "chevron.down").font(.caption)
+                    }.padding(.horizontal, 13).padding(.vertical, 9).background(p.control, in: Capsule())
+                }
             }.font(.subheadline.bold()).foregroundStyle(p.primary).padding(.horizontal, 8).padding(.vertical, 8)
         }.padding(10).background(p.card, in: RoundedRectangle(cornerRadius: 21)).overlay(RoundedRectangle(cornerRadius: 21).stroke(p.border, lineWidth: 0.8))
     }
@@ -174,7 +186,9 @@ struct ContentView: View {
                 Button { if active { selectedCategories.remove(c.id) } else { selectedCategories.insert(c.id) } } label: {
                     HStack(spacing: 6) { Circle().fill(Color(hex: c.hex)).frame(width: 8, height: 8); Text(c.name).font(.caption.bold()) }
                         .padding(.horizontal, 11).padding(.vertical, 9).background(Color(hex: c.hex).opacity(active ? 0.27 : 0.12), in: Capsule()).overlay(Capsule().stroke(Color(hex: c.hex).opacity(0.65), lineWidth: 1))
-                }.buttonStyle(.plain).foregroundStyle(p.primary).contextMenu { Button("Modifica") { editingCategory = c; showCategory = true }; Button("Elimina", role: .destructive) { store.categories.removeAll { $0.id == c.id }; selectedCategories.remove(c.id) } }
+                }.buttonStyle(.plain).foregroundStyle(p.primary)
+                    .onLongPressGesture { editingCategory = c; showCategory = true }
+                    .contextMenu { Button("Modifica") { editingCategory = c; showCategory = true }; Button("Elimina", role: .destructive) { store.categories.removeAll { $0.id == c.id }; selectedCategories.remove(c.id) } }
             }
             Button { editingCategory = nil; showCategory = true } label: { Image(systemName: "plus").frame(width: 37, height: 37).background(p.card, in: Circle()).overlay(Circle().stroke(p.gold, lineWidth: 1)) }
         } }.foregroundStyle(p.gold)
@@ -203,11 +217,39 @@ struct ContentView: View {
     }
 
     private var upcoming: [CalendarEntry] {
-        let cal = Calendar.current; let start = cal.dateInterval(of: .weekOfYear, for: Date())?.start ?? Date(); let end = cal.date(byAdding: .day, value: 7, to: start) ?? Date()
-        return visible.filter { guard let d = $0.date else { return false }; return d >= start && d < end && !$0.completed }.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
+        let cal = Calendar.current
+        let now = Date()
+        let start = cal.dateInterval(of: .weekOfYear, for: now)?.start ?? now
+        let end = cal.date(byAdding: .day, value: 7, to: start) ?? now
+        return visible.filter { item in
+            guard let startDate = item.date else { return false }
+            let deadline = item.endDate ?? startDate
+            return deadline >= now && deadline < end && !item.completed
+        }.sorted { ($0.endDate ?? $0.date ?? .distantFuture) < ($1.endDate ?? $1.date ?? .distantFuture) }
     }
-    private func entries(on date: Date) -> [CalendarEntry] { visible.filter { guard let d = $0.date else { return false }; return Calendar.current.isDate(d, inSameDayAs: date) }.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) } }
-    private func shiftMonth(_ amount: Int) { month = Calendar.current.date(byAdding: .month, value: amount, to: month) ?? month }
+    private func entries(on date: Date) -> [CalendarEntry] {
+        let cal = Calendar.current
+        return visible.filter { item in
+            guard let start = item.date else { return false }
+            let finish = item.endDate ?? start
+            return cal.startOfDay(for: start) <= cal.startOfDay(for: date) && cal.startOfDay(for: finish) >= cal.startOfDay(for: date)
+        }.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
+    }
+    private var periodTitle: String {
+        switch mode {
+        case "Settimana":
+            let start = Calendar.current.dateInterval(of: .weekOfYear, for: selectedDate)?.start ?? selectedDate
+            let end = Calendar.current.date(byAdding: .day, value: 6, to: start) ?? start
+            return "\(start.formatted(.dateTime.day().month(.abbreviated))) – \(end.formatted(.dateTime.day().month(.abbreviated).year()))"
+        case "Giorno": return selectedDate.formatted(.dateTime.day().month(.wide).year()).capitalized
+        default: return monthTitle(month)
+        }
+    }
+    private func movePeriod(_ amount: Int) {
+        let component: Calendar.Component = mode == "Mese" ? .month : mode == "Settimana" ? .weekOfYear : .day
+        selectedDate = Calendar.current.date(byAdding: component, value: amount, to: selectedDate) ?? selectedDate
+        month = Calendar.current.dateInterval(of: .month, for: selectedDate)?.start ?? selectedDate
+    }
 }
 
 struct MonthCell: View {
@@ -255,13 +297,27 @@ struct EntryDetail: View {
 
 struct CategoryEditor: View {
     @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let category: AppCategory?; let palette: Palette
-    @State private var name = ""; @State private var hex = "D6A64B"; private let colors = ["3988DB","42A878","A875C9","D6A64B","E56A63","8B929B","D98AA7","4FA6A0"]
-    var body: some View { NavigationStack { Form { TextField("Nome categoria", text: $name); Section("Colore") { LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) { ForEach(colors, id: \.self) { c in Button { hex = c } label: { Circle().fill(Color(hex: c)).frame(width: 38, height: 38).overlay(Circle().stroke(hex == c ? palette.primary : .clear, lineWidth: 3)) } } }.padding(.vertical, 8) } }.navigationTitle(category == nil ? "Nuova categoria" : "Modifica categoria").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annulla") { dismiss() } }; ToolbarItem(placement: .confirmationAction) { Button("Salva") { save() }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty) } }.onAppear { if let c = category { name = c.name; hex = c.hex } } }.tint(palette.gold) }
+    @State private var name = ""; @State private var hex = "D6A64B"
+    private let colors = ["3988DB","42A878","A875C9","D6A64B","E56A63","8B929B","D98AA7","4FA6A0","E07A5F","F2CC8F","81B29A","3D5A80","9B5DE5","F15BB5","00BBF9","00F5D4","6C757D","C1121F","386641","6A4C93","FF9F1C","2A9D8F","E76F51","577590"]
+    var body: some View { NavigationStack { Form { TextField("Nome categoria", text: $name); Section("Colore") { LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 6), spacing: 14) {
+                        ForEach(colors, id: \.self) { c in
+                            Button { hex = c } label: {
+                                Circle().fill(Color(hex: c)).frame(width: 36, height: 36)
+                                    .overlay(Circle().stroke(hex == c ? palette.primary : .clear, lineWidth: 3).padding(-3))
+                                    .overlay { if hex == c { Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(.white) } }
+                            }.buttonStyle(.plain)
+                        }
+                    }.padding(.vertical, 8) } }.navigationTitle(category == nil ? "Nuova categoria" : "Modifica categoria").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annulla") { dismiss() } }; ToolbarItem(placement: .confirmationAction) { Button("Salva") { save() }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty) } }.onAppear { if let c = category { name = c.name; hex = c.hex } } }.tint(palette.gold) }
     private func save() { if let c = category, let i = store.categories.firstIndex(where: { $0.id == c.id }) { store.categories[i].name = name; store.categories[i].hex = hex } else { store.categories.append(AppCategory(name: name, hex: hex)) }; dismiss() }
 }
 struct ExpiredView: View {
     @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let palette: Palette; let select: (CalendarEntry) -> Void
-    private var items: [CalendarEntry] { store.entries.filter { ($0.date ?? .distantFuture) < Calendar.current.startOfDay(for: Date()) }.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) } }
+    private var items: [CalendarEntry] {
+        store.entries.filter { item in
+            guard let start = item.date else { return false }
+            return (item.endDate ?? start) < Date()
+        }.sorted { ($0.endDate ?? $0.date ?? .distantPast) > ($1.endDate ?? $1.date ?? .distantPast) }
+    }
     var body: some View { NavigationStack { List(items) { e in Button { select(e); dismiss() } label: { EntryRow(entry: e, category: store.category(e), p: palette) }.listRowBackground(palette.background) }.scrollContentBackground(.hidden).background(palette.background).navigationTitle("Eventi scaduti").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fine") { dismiss() } } } } }
 }
 struct SearchView: View {
