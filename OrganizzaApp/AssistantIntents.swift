@@ -1,7 +1,7 @@
 import AppIntents
 import Foundation
 
-enum OrganizzaRepeat: String, AppEnum {
+enum OrganizzaRepeat: String, AppEnum, CaseIterable {
     case mai = "Mai"
     case giornaliera = "Giornaliera"
     case settimanale = "Settimanale"
@@ -389,14 +389,13 @@ struct UpdateCalendarEntryIntent: AppIntent {
                 }
 
                 let frequency = first.recurrenceFrequency ?? selected.recurrenceFrequency ?? "Settimanale"
-                let recurrenceEnd = max(
-                    newDate ?? originalStart,
-                    first.recurrenceEnd ?? series.compactMap(\.date).max() ?? originalStart
-                )
+                let oldRecurrenceEnd = first.recurrenceEnd ?? series.compactMap(\.date).max() ?? originalStart
                 let newStart = newDate ?? originalStart
+                let shift = newStart.timeIntervalSince(originalStart)
+                let recurrenceEnd = max(newStart, oldRecurrenceEnd.addingTimeInterval(shift))
                 let oldEnd = first.endDate ?? originalStart.addingTimeInterval(3600)
                 let defaultDuration = max(3600, oldEnd.timeIntervalSince(originalStart))
-                let duration = newEndDate.map { max(3600, $0.timeIntervalSince(newDate ?? originalStart)) } ?? defaultDuration
+                let duration = newEndDate.map { max(3600, $0.timeIntervalSince(newStart)) } ?? defaultDuration
                 let reminderEnabled = newReminderEnabled ?? first.reminderEnabled
                 let notes = newNotes ?? first.notes
 
@@ -435,9 +434,15 @@ struct UpdateCalendarEntryIntent: AppIntent {
 
             var updated = selected
             updated.title = finalTitle
-            if let newDate { updated.date = newDate }
-            if let newEndDate { updated.endDate = newEndDate }
-            if updated.date != nil, updated.endDate == nil {
+            if let newDate {
+                let oldStart = selected.date ?? newDate
+                let oldEnd = selected.endDate ?? oldStart.addingTimeInterval(3600)
+                let duration = max(3600, oldEnd.timeIntervalSince(oldStart))
+                updated.date = newDate
+                updated.endDate = newEndDate ?? newDate.addingTimeInterval(duration)
+            } else if let newEndDate {
+                updated.endDate = newEndDate
+            } else if updated.date != nil, updated.endDate == nil {
                 updated.endDate = updated.date!.addingTimeInterval(3600)
             }
             if let newNotes { updated.notes = newNotes }
