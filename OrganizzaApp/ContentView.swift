@@ -421,6 +421,7 @@ struct ContentView: View {
                                         .foregroundStyle(e.completed ? p.gold : p.secondary)
                                 }
                                 .buttonStyle(.plain)
+                                .disabled(e.isReadOnly)
                                 Button { detail = e } label: {
                                     VStack(alignment: .leading, spacing: 5) {
                                         Text(e.title)
@@ -1069,19 +1070,25 @@ struct EntryDetail: View {
                     Label("Notifica \(entry.reminderHours) ore prima", systemImage: "bell")
                 }
                 Spacer()
-                Button("Modifica") {
-                    if isRecurringSeries {
-                        showEditSeriesChoice = true
-                    } else {
-                        edit(true)
+                if entry.isReadOnly {
+                    Label(entry.sourceKind == "birthday" ? "Gestito dalla Rubrica" : "Evento predefinito di Apple Calendar", systemImage: "lock.fill")
+                        .font(.footnote)
+                        .foregroundStyle(palette.secondary)
+                } else {
+                    Button("Modifica") {
+                        if isRecurringSeries {
+                            showEditSeriesChoice = true
+                        } else {
+                            edit(true)
+                        }
                     }
-                }
-                .buttonStyle(.borderedProminent)
-                Button(isRecurringSeries ? "Elimina tutta la serie" : "Elimina impegno", role: .destructive) {
-                    if isRecurringSeries {
-                        showDeleteSeriesConfirmation = true
-                    } else {
-                        delete()
+                    .buttonStyle(.borderedProminent)
+                    Button(isRecurringSeries ? "Elimina tutta la serie" : "Elimina impegno", role: .destructive) {
+                        if isRecurringSeries {
+                            showDeleteSeriesConfirmation = true
+                        } else {
+                            delete()
+                        }
                     }
                 }
             }
