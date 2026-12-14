@@ -1,4 +1,5 @@
 import SwiftUI
+import AppIntents
 import UserNotifications
 import EventKit
 import Contacts
@@ -29,7 +30,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
 @MainActor final class CalendarStore: ObservableObject {
     static let shared = CalendarStore()
     @Published var categories: [AppCategory] { didSet { persist() } }
-    @Published var entries: [CalendarEntry] { didSet { persist() } }
+    @Published var entries: [CalendarEntry] { didSet { persist(); OrganizzaShortcuts.updateAppShortcutParameters() } }
     private let categoryKey = "organizza.categories"
     private let entryKey = "organizza.entries"
 
