@@ -12,6 +12,7 @@ struct AppCategory: Identifiable, Codable, Hashable {
 
 struct CalendarEntry: Identifiable, Codable, Hashable {
     var id = UUID()
+    var isReadOnly: Bool { sourceKind == "birthday" || sourceKind == "holiday" }
     var title: String
     var categoryID: UUID
     var date: Date?
@@ -310,7 +311,7 @@ struct ContentView: View {
                 Button { selectedDate = date; mode = "Giorno" } label: {
                     HStack(alignment: .top) {
                         VStack { Text(date.formatted(.dateTime.weekday(.abbreviated))); Text(date.formatted(.dateTime.day())) }.frame(width: 48).foregroundStyle(Calendar.current.isDate(date, inSameDayAs: selectedDate) ? p.gold : p.primary)
-                        VStack(alignment: .leading, spacing: 4) { ForEach(entries(on: date)) { e in EventChip(entry: e, category: store.category(e), p: p).onTapGesture { detail = e } }; if entries(on: date).isEmpty { Text("Nessun evento").font(.caption).foregroundStyle(p.secondary) } }
+                        VStack(alignment: .leading, spacing: 4) { ForEach(entries(on: date)) { e in EventChip(entry: e, category: store.category(e), p: p).onTapGesture { if !e.isReadOnly { detail = e } } }; if entries(on: date).isEmpty { Text("Nessun evento").font(.caption).foregroundStyle(p.secondary) } }
                         Spacer(minLength: 0)
                     }.padding(9).background(p.card, in: RoundedRectangle(cornerRadius: 12))
                 }.buttonStyle(.plain)
@@ -321,7 +322,13 @@ struct ContentView: View {
     private var dayView: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack { Button { selectedDate = Calendar.current.date(byAdding: .day, value: -1, to: selectedDate) ?? selectedDate } label: { Image(systemName: "chevron.left") }; Spacer(); Text(selectedDate.formatted(date: .complete, time: .omitted)).font(.headline); Spacer(); Button { selectedDate = Calendar.current.date(byAdding: .day, value: 1, to: selectedDate) ?? selectedDate } label: { Image(systemName: "chevron.right") } }
-            ForEach(entries(on: selectedDate)) { e in Button { detail = e } label: { EntryRow(entry: e, category: store.category(e), p: p) }.buttonStyle(.plain) }
+            ForEach(entries(on: selectedDate)) { e in
+                if e.isReadOnly {
+                    EntryRow(entry: e, category: store.category(e), p: p)
+                } else {
+                    Button { detail = e } label: { EntryRow(entry: e, category: store.category(e), p: p) }.buttonStyle(.plain)
+                }
+            }
             if entries(on: selectedDate).isEmpty { Text("Nessun impegno per questa giornata.").foregroundStyle(p.secondary).padding() }
         }.padding(12).background(p.card, in: RoundedRectangle(cornerRadius: 18))
     }
@@ -374,6 +381,7 @@ struct ContentView: View {
                                 CompactRow(entry: e, category: store.category(e), p: p)
                             }
                             .buttonStyle(.plain)
+                            .disabled(e.isReadOnly)
                             Divider().overlay(p.border)
                         }
                     }
@@ -423,6 +431,7 @@ struct ContentView: View {
                                     }
                                 }
                                 .buttonStyle(.plain)
+                                .disabled(e.isReadOnly)
                                 Spacer(minLength: 0)
                             }
                             .padding(.vertical, 9)
@@ -489,10 +498,14 @@ struct ContentView: View {
             let startDate = Calendar.current.date(byAdding: .day, value: -90, to: now) ?? now
             let endDate = Calendar.current.date(byAdding: .year, value: 2, to: now) ?? now
             let predicate = eventStore.predicateForEvents(withStart: startDate, end: endDate, calendars: nil)
-            let events = eventStore.events(matching: predicate)
+            let events = eventStore.events(matching: predicate).filter { event in
+                let calendarName = event.calendar.title.lowercased()
+                return !calendarName.contains("compleann") && !calendarName.contains("birthday")
+            }
             let eventCategory = store.ensureDefaultCategory()
+            let holidayCategory = ensureCategory("Festività", in: &store.categories, color: "78909C")
             let previous = Dictionary(
-                store.entries.filter { $0.sourceKind == "event" }.compactMap { item in
+                store.entries.filter { $0.sourceKind == "event" || $0.sourceKind == "holiday" }.compactMap { item in
                     item.sourceIdentifier.map { ($0, item) }
                 },
                 uniquingKeysWith: { first, _ in first }
@@ -502,12 +515,14 @@ struct ContentView: View {
                 let identifier = event.eventIdentifier ?? event.calendarItemIdentifier
                 let old = previous[identifier]
                 let incomingTitle = event.title?.isEmpty == false ? event.title! : "Evento senza titolo"
+                let calendarName = event.calendar.title.lowercased()
+                let isHoliday = calendarName.contains("festività") || calendarName.contains("festivita") || calendarName.contains("holiday")
                 let titleWasCustomized = old.map { $0.sourceTitle != nil && $0.title != $0.sourceTitle } ?? false
                 let sourceChanged = old == nil || old?.sourceTitle != incomingTitle || old?.date != event.startDate || old?.endDate != event.endDate
                 return CalendarEntry(
                     id: old?.id ?? UUID(),
-                    title: titleWasCustomized ? (old?.title ?? incomingTitle) : incomingTitle,
-                    categoryID: old?.categoryID ?? eventCategory,
+                    title: incomingTitle,
+                    categoryID: isHoliday ? holidayCategory : (old?.sourceKind == "holiday" ? holidayCategory : (old?.categoryID ?? eventCategory)),
                     date: event.startDate,
                     endDate: event.endDate,
                     notes: event.notes ?? old?.notes ?? "",
@@ -515,12 +530,12 @@ struct ContentView: View {
                     reminderHours: old?.reminderHours ?? 24,
                     completed: false,
                     sourceIdentifier: identifier,
-                    sourceKind: "event",
-                    needsReview: sourceChanged ? true : (old?.needsReview ?? false),
+                    sourceKind: isHoliday ? "holiday" : "event",
+                    needsReview: isHoliday ? false : (sourceChanged ? true : (old?.needsReview ?? false)),
                     sourceTitle: incomingTitle
                 )
             }
-            store.entries.removeAll { $0.sourceKind == "event" }
+            store.entries.removeAll { $0.sourceKind == "event" || $0.sourceKind == "holiday" }
             store.entries.append(contentsOf: imported)
         } catch {
             print("Organizza: sincronizzazione Apple Calendar non riuscita: \(error)")
@@ -555,16 +570,16 @@ struct ContentView: View {
                 return CalendarEntry(
                     id: old?.id ?? UUID(),
                     title: titleWasCustomized ? (old?.title ?? incomingTitle) : incomingTitle,
-                    categoryID: old?.categoryID ?? reminderCategory,
+                    categoryID: reminderCategory,
                     date: dueDate,
                     endDate: dueDate,
                     notes: reminder.notes ?? "",
-                    reminderEnabled: dueDate != nil ? (old?.reminderEnabled ?? true) : false,
-                    reminderHours: old?.reminderHours ?? 24,
+                    reminderEnabled: dueDate != nil,
+                    reminderHours: 24,
                     completed: reminder.isCompleted,
                     sourceIdentifier: identifier,
                     sourceKind: "reminder",
-                    needsReview: sourceChanged ? true : (old?.needsReview ?? false),
+                    needsReview: false,
                     sourceTitle: incomingTitle
                 )
             }
@@ -1127,12 +1142,12 @@ struct ExpiredView: View {
             return (item.endDate ?? start) < Date()
         }.sorted { ($0.endDate ?? $0.date ?? .distantPast) > ($1.endDate ?? $1.date ?? .distantPast) }
     }
-    var body: some View { NavigationStack { List(items) { e in Button { select(e); dismiss() } label: { EntryRow(entry: e, category: store.category(e), p: palette) }.listRowBackground(palette.background) }.scrollContentBackground(.hidden).background(palette.background).navigationTitle("Eventi scaduti").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fine") { dismiss() } } } } }
+    var body: some View { NavigationStack { List(items) { e in Button { select(e); dismiss() } label: { EntryRow(entry: e, category: store.category(e), p: palette) }.disabled(e.isReadOnly).listRowBackground(palette.background) }.scrollContentBackground(.hidden).background(palette.background).navigationTitle("Eventi scaduti").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fine") { dismiss() } } } } }
 }
 struct SearchView: View {
     @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let palette: Palette; let select: (CalendarEntry) -> Void; @State private var query = ""
     private var items: [CalendarEntry] { store.entries.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.notes.localizedCaseInsensitiveContains(query) } }
-    var body: some View { NavigationStack { List(items) { e in Button { select(e); dismiss() } label: { EntryRow(entry: e, category: store.category(e), p: palette) }.listRowBackground(palette.background) }.searchable(text: $query, prompt: "Cerca eventi e promemoria").scrollContentBackground(.hidden).background(palette.background).navigationTitle("Cerca").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fine") { dismiss() } } } } }
+    var body: some View { NavigationStack { List(items) { e in Button { select(e); dismiss() } label: { EntryRow(entry: e, category: store.category(e), p: palette) }.disabled(e.isReadOnly).listRowBackground(palette.background) }.searchable(text: $query, prompt: "Cerca eventi e promemoria").scrollContentBackground(.hidden).background(palette.background).navigationTitle("Cerca").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fine") { dismiss() } } } } }
 }
 
 struct Palette {
