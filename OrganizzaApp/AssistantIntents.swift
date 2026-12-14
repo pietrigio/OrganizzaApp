@@ -208,7 +208,7 @@ struct CreateCalendarEntryIntent: AppIntent {
     var titleText: String
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Aggiungi l'impegno \.$titleText")
+        Summary("Aggiungi l'impegno \(\.$titleText)")
     }
 
     @Parameter(title: "Data e ora di inizio")
