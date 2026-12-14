@@ -547,6 +547,7 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                 intent: CreateCalendarEntryIntent(),
                 phrases: [
                     "Aggiungi un impegno in \(.applicationName)",
+                    "Aggiungi \(\.$titleText) il \(\.$startDate) in \(.applicationName)",
                     "Crea un evento in \(.applicationName)"
                 ],
                 shortTitle: "Aggiungi impegno",
@@ -556,6 +557,8 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                 intent: FindCalendarEntriesIntent(),
                 phrases: [
                     "Cerca un impegno in \(.applicationName)",
+                    "Che impegni ho il \(\.$day) in \(.applicationName)",
+                    "A che ora ho \(\.$searchTerm) in \(.applicationName)",
                     "Dimmi i miei impegni con \(.applicationName)"
                 ],
                 shortTitle: "Cerca impegni",
@@ -565,6 +568,7 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                 intent: UpdateCalendarEntryIntent(),
                 phrases: [
                     "Modifica un impegno in \(.applicationName)",
+                    "Sposta \(\.$entry) in \(.applicationName)",
                     "Sposta un appuntamento con \(.applicationName)"
                 ],
                 shortTitle: "Modifica impegno",
@@ -574,6 +578,7 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                 intent: DeleteCalendarEntryIntent(),
                 phrases: [
                     "Elimina un impegno in \(.applicationName)",
+                    "Elimina \(\.$entry) in \(.applicationName)",
                     "Cancella un appuntamento con \(.applicationName)"
                 ],
                 shortTitle: "Elimina impegno",
@@ -583,6 +588,7 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                 intent: CompleteCalendarEntryIntent(),
                 phrases: [
                     "Completa un impegno in \(.applicationName)",
+                    "Segna \(\.$entry) come completato in \(.applicationName)",
                     "Segna un impegno come fatto con \(.applicationName)"
                 ],
                 shortTitle: "Completa impegno",
