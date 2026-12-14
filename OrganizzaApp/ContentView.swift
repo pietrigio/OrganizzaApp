@@ -82,6 +82,7 @@ private struct EntryEditorRequest: Identifiable {
     let id = UUID()
     let entry: CalendarEntry?
     let defaultDate: Date
+    let editEntireSeries: Bool
 }
 
 private struct CategoryEditorRequest: Identifiable {
@@ -128,8 +129,14 @@ struct ContentView: View {
                 month = Calendar.current.dateInterval(of: .month, for: newValue)?.start ?? newValue
             }
             .sheet(item: $entryEditorRequest) { request in
-                EntryEditor(store: store, entry: request.entry, defaultDate: request.defaultDate, palette: p)
-                    .id(request.id)
+                EntryEditor(
+                    store: store,
+                    entry: request.entry,
+                    defaultDate: request.defaultDate,
+                    editEntireSeries: request.editEntireSeries,
+                    palette: p
+                )
+                .id(request.id)
             }
             .sheet(item: $detail, onDismiss: {
                 if let pending = pendingEntryEditorRequest {
@@ -141,8 +148,12 @@ struct ContentView: View {
                     entry: item,
                     category: store.category(item),
                     palette: p,
-                    edit: {
-                        pendingEntryEditorRequest = EntryEditorRequest(entry: item, defaultDate: item.date ?? selectedDate)
+                    edit: { editEntireSeries in
+                        pendingEntryEditorRequest = EntryEditorRequest(
+                            entry: item,
+                            defaultDate: item.date ?? selectedDate,
+                            editEntireSeries: editEntireSeries
+                        )
                         detail = nil
                     },
                     delete: {
@@ -199,7 +210,7 @@ struct ContentView: View {
                             .buttonStyle(.plain)
 
                             Button {
-                                entryEditorRequest = EntryEditorRequest(entry: nil, defaultDate: selectedDate)
+                                entryEditorRequest = EntryEditorRequest(entry: nil, defaultDate: selectedDate, editEntireSeries: true)
                             } label: {
                                 Image(systemName: "plus")
                                     .font(.system(size: 22, weight: .medium))
@@ -729,7 +740,7 @@ struct Tile: View { let title: String; let subtitle: String; let icon: String; l
 }
 
 struct EntryEditor: View {
-    @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let entry: CalendarEntry?; let defaultDate: Date; let palette: Palette
+    @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let entry: CalendarEntry?; let defaultDate: Date; let editEntireSeries: Bool; let palette: Palette
     @State private var title = ""; @State private var categoryID: UUID?; @State private var hasDate = true; @State private var date = Date(); @State private var endDate = Date().addingTimeInterval(3600); @State private var notes = ""; @State private var notify = false; @State private var hours = 24
     @State private var recurrence = "Mai"
     @State private var recurrenceEnd = Calendar.current.date(byAdding: .year, value: 1, to: Date()) ?? Date()
@@ -757,7 +768,7 @@ struct EntryEditor: View {
             }
             TextField("Note", text: $notes, axis: .vertical)
         }
-        if hasDate {
+        if hasDate && (entry?.recurrenceGroupID == nil || editEntireSeries) {
             Section("Ripetizione") {
                 Picker("Ripeti", selection: $recurrence) {
                     Text("Mai").tag("Mai"); Text("Ogni giorno").tag("Giornaliera"); Text("Ogni settimana").tag("Settimanale"); Text("Ogni mese").tag("Mensile"); Text("Ogni anno").tag("Annuale")
@@ -780,21 +791,80 @@ struct EntryEditor: View {
         }
     }
     private func save() {
-        let groupID = entry?.recurrenceGroupID ?? (recurrence == "Mai" ? nil : UUID())
-        if let groupID { store.entries.removeAll { $0.recurrenceGroupID == groupID } }
-        let base = CalendarEntry(id: entry?.id ?? UUID(), title: title.trimmingCharacters(in: .whitespaces), categoryID: categoryID!, date: hasDate ? date : nil, endDate: hasDate ? endDate : nil, notes: notes, reminderEnabled: notify, reminderHours: hours, completed: entry?.completed ?? false, recurrenceGroupID: groupID, recurrenceFrequency: recurrence == "Mai" ? nil : recurrence, recurrenceEnd: recurrence == "Mai" ? nil : recurrenceEnd)
-        guard hasDate, recurrence != "Mai", let groupID else {
-            if entry == nil { store.add(base) } else { store.update(base) }
-            dismiss(); return
+        let isEditingSingleOccurrence = entry?.recurrenceGroupID != nil && !editEntireSeries
+
+        // Una modifica limitata a questa data non altera le altre occorrenze.
+        // Mantiene l'ID della serie: eliminarla da qualunque occorrenza
+        // continuerà a cancellare tutta la serie.
+        if isEditingSingleOccurrence, let entry {
+            let updated = CalendarEntry(
+                id: entry.id,
+                title: title.trimmingCharacters(in: .whitespaces),
+                categoryID: categoryID!,
+                date: hasDate ? date : nil,
+                endDate: hasDate ? endDate : nil,
+                notes: notes,
+                reminderEnabled: notify,
+                reminderHours: hours,
+                completed: entry.completed,
+                recurrenceGroupID: entry.recurrenceGroupID,
+                recurrenceFrequency: entry.recurrenceFrequency,
+                recurrenceEnd: entry.recurrenceEnd
+            )
+            store.update(updated)
+            dismiss()
+            return
         }
+
+        let groupID = recurrence == "Mai" ? nil : (entry?.recurrenceGroupID ?? UUID())
+        // Elimina la vecchia serie e le notifiche associate prima di rigenerarla.
+        if let entry, entry.recurrenceGroupID != nil {
+            store.delete(entry)
+        }
+
+        let base = CalendarEntry(
+            id: entry?.id ?? UUID(),
+            title: title.trimmingCharacters(in: .whitespaces),
+            categoryID: categoryID!,
+            date: hasDate ? date : nil,
+            endDate: hasDate ? endDate : nil,
+            notes: notes,
+            reminderEnabled: notify,
+            reminderHours: hours,
+            completed: entry?.completed ?? false,
+            recurrenceGroupID: groupID,
+            recurrenceFrequency: recurrence == "Mai" ? nil : recurrence,
+            recurrenceEnd: recurrence == "Mai" ? nil : recurrenceEnd
+        )
+
+        guard hasDate, recurrence != "Mai", let groupID else {
+            store.add(base)
+            dismiss()
+            return
+        }
+
         var cursor = date
         var first = true
         let cal = Calendar.current
         while cursor <= recurrenceEnd {
-            let duration = (endDate.timeIntervalSince(date))
+            let duration = max(3600, endDate.timeIntervalSince(date))
             let occurrenceEnd = cursor.addingTimeInterval(duration)
-            let occurrence = CalendarEntry(id: first ? base.id : UUID(), title: base.title, categoryID: base.categoryID, date: cursor, endDate: occurrenceEnd, notes: base.notes, reminderEnabled: base.reminderEnabled, reminderHours: base.reminderHours, completed: false, recurrenceGroupID: groupID, recurrenceFrequency: recurrence, recurrenceEnd: recurrenceEnd)
-            store.entries.append(occurrence)
+            let occurrence = CalendarEntry(
+                id: first ? base.id : UUID(),
+                title: base.title,
+                categoryID: base.categoryID,
+                date: cursor,
+                endDate: occurrenceEnd,
+                notes: base.notes,
+                reminderEnabled: base.reminderEnabled,
+                reminderHours: base.reminderHours,
+                completed: false,
+                recurrenceGroupID: groupID,
+                recurrenceFrequency: recurrence,
+                recurrenceEnd: recurrenceEnd
+            )
+            // add() programma anche la notifica di questa specifica occorrenza.
+            store.add(occurrence)
             first = false
             let component: Calendar.Component = recurrence == "Giornaliera" ? .day : recurrence == "Settimanale" ? .weekOfYear : recurrence == "Mensile" ? .month : .year
             guard let next = cal.date(byAdding: component, value: 1, to: cursor), next > cursor else { break }
@@ -807,10 +877,11 @@ struct EntryEditor: View {
 struct EntryDetail: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showDeleteSeriesConfirmation = false
+    @State private var showEditSeriesChoice = false
     let entry: CalendarEntry
     let category: AppCategory
     let palette: Palette
-    let edit: () -> Void
+    let edit: (Bool) -> Void
     let delete: () -> Void
 
     private var isRecurringSeries: Bool {
@@ -837,8 +908,14 @@ struct EntryDetail: View {
                     Label("Notifica \(entry.reminderHours) ore prima", systemImage: "bell")
                 }
                 Spacer()
-                Button("Modifica", action: edit)
-                    .buttonStyle(.borderedProminent)
+                Button("Modifica") {
+                    if isRecurringSeries {
+                        showEditSeriesChoice = true
+                    } else {
+                        edit(true)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
                 Button(isRecurringSeries ? "Elimina tutta la serie" : "Elimina impegno", role: .destructive) {
                     if isRecurringSeries {
                         showDeleteSeriesConfirmation = true
@@ -854,6 +931,17 @@ struct EntryDetail: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Fine") { dismiss() }
                 }
+            }
+            .confirmationDialog(
+                "Modificare l'impegno ricorrente?",
+                isPresented: $showEditSeriesChoice,
+                titleVisibility: .visible
+            ) {
+                Button("Solo questa occorrenza") { edit(false) }
+                Button("Tutta la serie") { edit(true) }
+                Button("Annulla", role: .cancel) {}
+            } message: {
+                Text("Puoi modificare soltanto la data selezionata oppure aggiornare tutte le occorrenze della serie.")
             }
             .confirmationDialog(
                 "Eliminare tutte le occorrenze?",
