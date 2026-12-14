@@ -577,6 +577,7 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                 phrases: [
                     "Modifica un impegno in \(.applicationName)",
                     "Sposta \(\.$entry) in \(.applicationName)",
+                    "Sposta \(\.$entry) al \(\.$newDate) con \(.applicationName)",
                     "Sposta un appuntamento con \(.applicationName)"
                 ],
                 shortTitle: "Modifica impegno",
