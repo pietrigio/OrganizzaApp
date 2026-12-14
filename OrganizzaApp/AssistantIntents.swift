@@ -41,6 +41,14 @@ struct CalendarEntryEntity: AppEntity, Hashable {
         )
     }
 
+    static func == (lhs: CalendarEntryEntity, rhs: CalendarEntryEntity) -> Bool {
+        lhs.id == rhs.id
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+    }
+
     @MainActor
     init(entry: CalendarEntry, category: AppCategory) {
         id = entry.id
