@@ -297,16 +297,21 @@ struct FindCalendarEntriesIntent: AppIntent {
     @Parameter(title: "Nome o parole da cercare")
     var searchTerm: String?
 
+    @Parameter(title: "Categoria", description: "Per esempio Viaggi, Università o Lavoro")
+    var category: String?
+
     static var parameterSummary: some ParameterSummary {
         Summary("Cerca gli impegni") {
             \.$day
             \.$searchTerm
+            \.$category
         }
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let query = searchTerm?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let targetDay = day ?? (query.isEmpty ? Date() : nil)
+        let categoryQuery = category?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let targetDay = day ?? (query.isEmpty && categoryQuery.isEmpty ? Date() : nil)
 
         let message = await MainActor.run { () -> String in
             let store = CalendarStore.shared
@@ -315,7 +320,9 @@ struct FindCalendarEntriesIntent: AppIntent {
                 let matchesText = query.isEmpty ||
                     entry.title.localizedCaseInsensitiveContains(query) ||
                     entry.notes.localizedCaseInsensitiveContains(query)
-                guard matchesText else { return false }
+                let matchesCategory = categoryQuery.isEmpty ||
+                    store.category(entry).name.localizedCaseInsensitiveContains(categoryQuery)
+                guard matchesText && matchesCategory else { return false }
 
                 if let targetDay {
                     let startOfDay = calendar.startOfDay(for: targetDay)
@@ -343,6 +350,9 @@ struct FindCalendarEntriesIntent: AppIntent {
             }
 
             guard !matches.isEmpty else {
+                if !categoryQuery.isEmpty {
+                    return "Non risultano impegni nella categoria \(categoryQuery)."
+                }
                 if let targetDay {
                     if day == nil && query.isEmpty {
                         let today = calendar.startOfDay(for: Date())
@@ -364,7 +374,10 @@ struct FindCalendarEntriesIntent: AppIntent {
             }
 
             let shown = matches.prefix(8).map { OrganizzaIntentSupport.format($0, store: store) }
-            if day == nil && query.isEmpty {
+            if day == nil && query.isEmpty && !categoryQuery.isEmpty {
+                return "Hai \(matches.count) impegni nella categoria \(categoryQuery). \(shown.joined(separator: ". "))."
+            }
+            if day == nil && query.isEmpty && categoryQuery.isEmpty {
                 return "Oggi hai \(matches.count) impegni. \(shown.joined(separator: ". "))."
             }
             if matches.count == 1 {
@@ -675,7 +688,8 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                 intent: FindCalendarEntriesIntent(),
                 phrases: [
                     "Cerca un impegno in \(.applicationName)",
-                    "Dimmi i miei impegni con \(.applicationName)"
+                    "Dimmi i miei impegni con \(.applicationName)",
+                    "Mostrami tutti gli eventi della categoria \(\.$category) in \(.applicationName)"
                 ],
                 shortTitle: "Cerca impegni",
                 systemImageName: "magnifyingglass"
