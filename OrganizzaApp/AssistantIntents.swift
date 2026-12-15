@@ -289,13 +289,13 @@ struct CreateDatedCalendarEntryIntent: AppIntent {
 struct FindCalendarEntriesIntent: AppIntent {
     static var openAppWhenRun: Bool = true
     static var title: LocalizedStringResource = "Cerca impegni"
-    static var description = IntentDescription("Trova gli impegni in una data oppure cerca un appuntamento per nome.")
+    static var description = IntentDescription("Cerca impegni usando il nome, le note o il nome del tag. Se non specifichi un giorno, cerca tra gli impegni futuri e senza data.")
 
     @Parameter(title: "Giorno")
     var day: Date?
 
-    @Parameter(title: "Nome o parole da cercare")
-    var searchTerm: String?
+    @Parameter(title: "Nome, tag o parole da cercare", description: "Pronuncia il nome di un impegno oppure il tag, ad esempio Viaggi o Università")
+    var searchTerm: String
 
     static var parameterSummary: some ParameterSummary {
         Summary("Cerca gli impegni") {
@@ -305,7 +305,7 @@ struct FindCalendarEntriesIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let query = searchTerm?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let query = searchTerm.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetDay = day ?? (query.isEmpty ? Date() : nil)
 
         let message = await MainActor.run { () -> String in
@@ -675,9 +675,9 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
             AppShortcut(
                 intent: FindCalendarEntriesIntent(),
                 phrases: [
+                    "Cerca in \(.applicationName)",
                     "Cerca un impegno in \(.applicationName)",
-                    "Dimmi i miei impegni con \(.applicationName)",
-                    "Mostrami i miei impegni in \(.applicationName)"
+                    "Trova un impegno in \(.applicationName)"
                 ],
                 shortTitle: "Cerca impegni",
                 systemImageName: "magnifyingglass"
