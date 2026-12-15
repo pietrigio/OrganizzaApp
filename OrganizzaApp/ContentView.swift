@@ -1552,9 +1552,7 @@ struct EntryEditor: View {
         let permanentSeriesID = selected.recurrenceSeriesID ?? groupID
         let beforeGroupID: UUID? = before.isEmpty ? nil : groupID
         let targetGroupID: UUID? = before.isEmpty ? groupID : UUID()
-        let afterGroupID: UUID? = after.isEmpty
-            ? nil
-            : (before.isEmpty ? UUID() : UUID())
+        let afterGroupID: UUID? = after.isEmpty ? nil : UUID()
 
         var replacements: [CalendarEntry] = []
         for var item in before {
