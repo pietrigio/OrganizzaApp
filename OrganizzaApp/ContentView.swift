@@ -61,6 +61,10 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     func isCalendarEventExcluded(_ identifier: String) -> Bool {
         excludedCalendarEventIDs.contains(identifier)
     }
+    func excludeCalendarEvent(_ identifier: String) {
+        excludedCalendarEventIDs.insert(identifier)
+        UserDefaults.standard.set(Array(excludedCalendarEventIDs), forKey: excludedCalendarEventKey)
+    }
     func persist() {
         if let data = try? JSONEncoder().encode(categories) { UserDefaults.standard.set(data, forKey: categoryKey) }
         if let data = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(data, forKey: entryKey) }
@@ -71,24 +75,28 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         if let i = entries.firstIndex(where: { $0.id == entry.id }) { entries[i] = entry }
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [entry.id.uuidString]); schedule(entry)
     }
-    func delete(_ entry: CalendarEntry) {
-        if (entry.sourceKind == "event" || entry.sourceKind == "holiday"),
-           let sourceIdentifier = entry.sourceIdentifier {
-            excludedCalendarEventIDs.insert(sourceIdentifier)
-            UserDefaults.standard.set(Array(excludedCalendarEventIDs), forKey: excludedCalendarEventKey)
-        }
-
-        let idsToDelete: Set<UUID>
-        if let groupID = entry.recurrenceGroupID, entry.sourceKind == nil {
-            // Le serie create nell'app sono un unico impegno: eliminare
-            // una qualsiasi occorrenza rimuove tutte le date della serie.
-            idsToDelete = Set(entries
-                .filter { $0.recurrenceGroupID == groupID && $0.sourceKind == nil }
-                .map(\.id))
+    func delete(_ entry: CalendarEntry, entireSeries: Bool = true) {
+        let isCalendarImport = entry.sourceKind == "event"
+        let targets: [CalendarEntry]
+        if entireSeries,
+           let groupID = entry.recurrenceGroupID,
+           (entry.sourceKind == nil || isCalendarImport) {
+            targets = entries.filter {
+                $0.recurrenceGroupID == groupID && $0.sourceKind == entry.sourceKind
+            }
         } else {
-            idsToDelete = [entry.id]
+            targets = [entry]
         }
 
+        // L'eliminazione è soltanto locale. Ricordiamo gli ID per non reimportare
+        // gli elementi che l'utente ha scelto di rimuovere da Organizza.
+        for target in targets where target.sourceKind == "event" {
+            if let sourceIdentifier = target.sourceIdentifier {
+                excludeCalendarEvent(sourceIdentifier)
+            }
+        }
+
+        let idsToDelete = Set(targets.map(\.id))
         entries.removeAll { idsToDelete.contains($0.id) }
         UNUserNotificationCenter.current().removePendingNotificationRequests(
             withIdentifiers: idsToDelete.map(\.uuidString)
@@ -189,8 +197,8 @@ struct ContentView: View {
                         )
                         detail = nil
                     },
-                    delete: {
-                        store.delete(item)
+                    delete: { entireSeries in
+                        store.delete(item, entireSeries: entireSeries)
                         detail = nil
                     }
                 )
@@ -216,7 +224,7 @@ struct ContentView: View {
         ZStack { p.background.ignoresSafeArea(); VStack(alignment: .leading, spacing: 22) {
             Text("La mia organizzazione").font(.system(size: 29, weight: .bold, design: .rounded)).foregroundStyle(p.primary)
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
-                Button { isHome = false } label: { Tile(title: "Calendario", subtitle: "Eventi e promemoria", icon: "calendar", p: p) }
+                Button { enterCalendar() } label: { Tile(title: "Calendario", subtitle: "Eventi e promemoria", icon: "calendar", p: p) }
                 Tile(title: "Funzione 2", subtitle: "Da progettare", icon: "square.grid.2x2", p: p, muted: true)
                 Tile(title: "Funzione 3", subtitle: "Da progettare", icon: "sparkles", p: p, muted: true)
                 Tile(title: "Funzione 4", subtitle: "Da progettare", icon: "plus", p: p, muted: true)
@@ -626,53 +634,105 @@ struct ContentView: View {
                 uniquingKeysWith: { first, _ in first }
             )
 
-            // Raggruppa le occorrenze della stessa serie Apple usando l'identificativo
-            // stabile del calendario, così la revisione riguarda l'intera serie.
-            let eventsBySeries = Dictionary(grouping: events, by: { $0.calendarItemIdentifier })
-            var seriesGroupIDs: [String: UUID] = [:]
-            for (seriesIdentifier, occurrences) in eventsBySeries {
-                let isRecurringSeries = occurrences.count > 1 || occurrences.contains {
-                    !($0.recurrenceRules ?? []).isEmpty
-                }
-                if isRecurringSeries {
-                    let existingGroup = store.entries.first {
-                        $0.sourceSeriesIdentifier == seriesIdentifier && $0.recurrenceGroupID != nil
-                    }?.recurrenceGroupID
-                    seriesGroupIDs[seriesIdentifier] = existingGroup ?? UUID()
+            // EventKit assegna un external identifier condiviso alle occorrenze
+            // della stessa serie; eventIdentifier resta invece quello della singola data.
+            func seriesKey(for event: EKEvent) -> String {
+                let externalID = event.calendarItemExternalIdentifier ?? ""
+                let stableID = externalID.isEmpty ? event.calendarItemIdentifier : externalID
+                return "\(event.calendar.calendarIdentifier)::\(stableID)"
+            }
+
+            func frequencyName(for event: EKEvent) -> String? {
+                guard let rule = event.recurrenceRules?.first else { return nil }
+                switch rule.frequency {
+                case .daily: return "Giornaliera"
+                case .weekly: return "Settimanale"
+                case .monthly: return "Mensile"
+                case .yearly: return "Annuale"
+                @unknown default: return nil
                 }
             }
 
-            let imported = events.map { event -> CalendarEntry in
+            let eventsBySeries = Dictionary(grouping: events, by: { seriesKey(for: $0) })
+            let eventIDsBySeries = Dictionary(grouping: events, by: { seriesKey(for: $0) }).mapValues {
+                Set($0.map { $0.eventIdentifier ?? $0.calendarItemIdentifier })
+            }
+
+            var seriesGroupIDs: [String: UUID] = [:]
+            for (seriesIdentifier, occurrences) in eventsBySeries {
+                let isRecurringSeries = occurrences.count > 1 || occurrences.contains { $0.hasRecurrenceRules }
+                guard isRecurringSeries else { continue }
+
+                let occurrenceIDs = eventIDsBySeries[seriesIdentifier] ?? []
+                let existingGroup = store.entries.first {
+                    $0.recurrenceGroupID != nil &&
+                    ($0.sourceSeriesIdentifier == seriesIdentifier ||
+                     ( $0.sourceIdentifier.map { occurrenceIDs.contains($0) } ?? false))
+                }?.recurrenceGroupID
+                seriesGroupIDs[seriesIdentifier] = existingGroup ?? UUID()
+            }
+
+            var insertedEvents: [CalendarEntry] = []
+            var repairedOccurrences: [CalendarEntry] = []
+            var seenIdentifiers = Set<String>()
+
+            for event in events {
                 let identifier = event.eventIdentifier ?? event.calendarItemIdentifier
-                let old = previous[identifier]
-                let incomingTitle = event.title?.isEmpty == false ? event.title! : "Evento senza titolo"
+                guard !identifier.isEmpty,
+                      seenIdentifiers.insert(identifier).inserted,
+                      !store.isCalendarEventExcluded(identifier) else { continue }
+
+                let seriesIdentifier = seriesKey(for: event)
+                let groupID = seriesGroupIDs[seriesIdentifier]
+                let rule = event.recurrenceRules?.first
+                let recurrenceEnd = rule?.recurrenceEnd?.endDate
+                let recurrenceFrequency = frequencyName(for: event)
+
+                // Gli eventi già importati non vengono mai cancellati o sovrascritti:
+                // modifiche e cancellazioni in Apple Calendar non modificano Organizza.
+                if let old = previous[identifier] {
+                    if let groupID {
+                        var repaired = old
+                        repaired.recurrenceGroupID = groupID
+                        repaired.sourceSeriesIdentifier = seriesIdentifier
+                        repaired.recurrenceFrequency = recurrenceFrequency ?? repaired.recurrenceFrequency
+                        repaired.recurrenceEnd = recurrenceEnd ?? repaired.recurrenceEnd
+                        if repaired != old { repairedOccurrences.append(repaired) }
+                    }
+                    continue
+                }
+
+                let incomingTitle = event.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                    ? event.title!
+                    : "Evento senza titolo"
                 let calendarName = event.calendar.title.lowercased()
-                let isHoliday = calendarName.contains("festività") || calendarName.contains("festivita") || calendarName.contains("holiday")
-                let titleWasCustomized = old.map { $0.sourceTitle != nil && $0.title != $0.sourceTitle } ?? false
-                let sourceChanged = old == nil || old?.sourceTitle != incomingTitle || old?.date != event.startDate || old?.endDate != event.endDate
-                return CalendarEntry(
-                    id: old?.id ?? UUID(),
+                let isHoliday = calendarName.contains("festività") ||
+                    calendarName.contains("festivita") ||
+                    calendarName.contains("holiday")
+
+                insertedEvents.append(CalendarEntry(
                     title: incomingTitle,
-                    categoryID: isHoliday ? holidayCategory : (old?.sourceKind == "holiday" ? holidayCategory : (old?.categoryID ?? eventCategory)),
+                    categoryID: isHoliday ? holidayCategory : eventCategory,
                     date: event.startDate,
                     endDate: event.endDate,
-                    notes: event.notes ?? old?.notes ?? "",
-                    reminderEnabled: old?.reminderEnabled ?? false,
-                    reminderHours: old?.reminderHours ?? 24,
+                    notes: event.notes ?? "",
+                    reminderEnabled: false,
+                    reminderHours: 24,
                     completed: false,
                     sourceIdentifier: identifier,
                     sourceKind: isHoliday ? "holiday" : "event",
-                    recurrenceGroupID: seriesGroupIDs[event.calendarItemIdentifier],
-                    needsReview: isHoliday ? false : (sourceChanged ? true : (old?.needsReview ?? false)),
+                    recurrenceGroupID: groupID,
+                    recurrenceFrequency: recurrenceFrequency,
+                    recurrenceEnd: recurrenceEnd,
+                    needsReview: !isHoliday,
                     sourceTitle: incomingTitle,
-                    sourceSeriesIdentifier: seriesGroupIDs[event.calendarItemIdentifier] == nil ? nil : event.calendarItemIdentifier
-                )
+                    sourceSeriesIdentifier: groupID == nil ? nil : seriesIdentifier
+                ))
             }
-            // Non cancellare mai gli eventi già importati se EventKit restituisce
-            // una lista vuota: può succedere durante l'aggiornamento delle sorgenti.
-            if !imported.isEmpty {
-                store.entries.removeAll { $0.sourceKind == "event" || $0.sourceKind == "holiday" }
-                store.entries.append(contentsOf: imported)
+
+            for occurrence in repairedOccurrences { store.update(occurrence) }
+            if !insertedEvents.isEmpty {
+                store.entries.append(contentsOf: insertedEvents)
             }
         } catch {
             let status = EKEventStore.authorizationStatus(for: .event)
@@ -806,9 +866,15 @@ struct ContentView: View {
         }
 
         store.persist()
-        if store.entries.contains(where: { $0.needsReview == true }) {
+        if !isHome && !showImportReview &&
+            store.entries.contains(where: { $0.needsReview == true }) {
             showImportReview = true
         }
+    }
+
+    private func enterCalendar() {
+        isHome = false
+        Task { await importAppleData() }
     }
 
     private func ensureCategory(_ name: String, in categories: inout [AppCategory], color: String) -> UUID {
@@ -971,6 +1037,7 @@ struct ImportReviewView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: CalendarStore
     let palette: Palette
+    @State private var draftCategories: [UUID: UUID] = [:]
 
     private var pending: [CalendarEntry] {
         let allPending = store.entries.filter { $0.needsReview == true }.sorted {
@@ -984,7 +1051,8 @@ struct ImportReviewView: View {
         }
     }
 
-    private func updateReviewState(for item: CalendarEntry, categoryID: UUID? = nil) {
+    private func saveCategory(for item: CalendarEntry) {
+        let selectedCategory = draftCategories[item.id] ?? item.categoryID
         let targets: [CalendarEntry]
         if let groupID = item.recurrenceGroupID, item.sourceKind == "event" {
             targets = store.entries.filter { $0.recurrenceGroupID == groupID && $0.sourceKind == "event" }
@@ -992,7 +1060,7 @@ struct ImportReviewView: View {
             targets = [item]
         }
         for var target in targets {
-            if let categoryID { target.categoryID = categoryID }
+            target.categoryID = selectedCategory
             target.needsReview = false
             store.update(target)
         }
@@ -1014,17 +1082,15 @@ struct ImportReviewView: View {
                                     Text("Senza scadenza").font(.caption).foregroundStyle(.secondary)
                                 }
                                 Picker("Categoria", selection: Binding(
-                                    get: { item.categoryID },
-                                    set: { newCategory in
-                                        updateReviewState(for: item, categoryID: newCategory)
-                                    }
+                                    get: { draftCategories[item.id] ?? item.categoryID },
+                                    set: { draftCategories[item.id] = $0 }
                                 )) {
                                     ForEach(store.categories) { category in
                                         Text(category.name).tag(category.id)
                                     }
                                 }
-                                Button("Conferma e archivia") {
-                                    updateReviewState(for: item)
+                                Button("Salva categoria") {
+                                    saveCategory(for: item)
                                 }
                                 .font(.subheadline.bold())
                             }
@@ -1037,12 +1103,7 @@ struct ImportReviewView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Fine") {
-                        for item in pending {
-                            updateReviewState(for: item)
-                        }
-                        dismiss()
-                    }
+                    Button("Chiudi") { dismiss() }
                 }
             }
         }
@@ -1108,6 +1169,10 @@ struct EntryEditor: View {
         // Mantiene l'ID della serie: eliminarla da qualunque occorrenza
         // continuerà a cancellare tutta la serie.
         if isEditingSingleOccurrence, let entry {
+            let isImportedAppleOccurrence = entry.sourceKind == "event"
+            if isImportedAppleOccurrence, let sourceIdentifier = entry.sourceIdentifier {
+                store.excludeCalendarEvent(sourceIdentifier)
+            }
             let updated = CalendarEntry(
                 id: entry.id,
                 title: title.trimmingCharacters(in: .whitespaces),
@@ -1118,20 +1183,21 @@ struct EntryEditor: View {
                 reminderEnabled: notify,
                 reminderHours: hours,
                 completed: entry.completed,
-                sourceIdentifier: entry.sourceIdentifier,
-                sourceKind: entry.sourceKind,
-                recurrenceGroupID: entry.recurrenceGroupID,
-                recurrenceFrequency: entry.recurrenceFrequency,
-                recurrenceEnd: entry.recurrenceEnd,
+                sourceIdentifier: isImportedAppleOccurrence ? nil : entry.sourceIdentifier,
+                sourceKind: isImportedAppleOccurrence ? nil : entry.sourceKind,
+                recurrenceGroupID: isImportedAppleOccurrence ? nil : entry.recurrenceGroupID,
+                recurrenceFrequency: isImportedAppleOccurrence ? nil : entry.recurrenceFrequency,
+                recurrenceEnd: isImportedAppleOccurrence ? nil : entry.recurrenceEnd,
                 needsReview: false,
-                sourceTitle: entry.sourceTitle,
-                sourceSeriesIdentifier: entry.sourceSeriesIdentifier
+                sourceTitle: isImportedAppleOccurrence ? nil : entry.sourceTitle,
+                sourceSeriesIdentifier: isImportedAppleOccurrence ? nil : entry.sourceSeriesIdentifier
             )
             store.update(updated)
             dismiss()
             return
         }
 
+        let isImportedAppleEvent = entry?.sourceKind == "event"
         let groupID = recurrence == "Mai" ? nil : (entry?.recurrenceGroupID ?? UUID())
         // Rimuove sempre l'elemento precedente prima di salvare la nuova versione.
         // Se era già una serie, delete() elimina tutte le sue occorrenze; se era
@@ -1150,13 +1216,14 @@ struct EntryEditor: View {
             reminderEnabled: notify,
             reminderHours: hours,
             completed: entry?.completed ?? false,
-            sourceIdentifier: entry?.sourceIdentifier,
-            sourceKind: entry?.sourceKind,
+            sourceIdentifier: isImportedAppleEvent ? nil : entry?.sourceIdentifier,
+            sourceKind: isImportedAppleEvent ? nil : entry?.sourceKind,
             recurrenceGroupID: groupID,
             recurrenceFrequency: recurrence == "Mai" ? nil : recurrence,
             recurrenceEnd: recurrence == "Mai" ? nil : recurrenceEnd,
             needsReview: false,
-            sourceTitle: entry?.sourceTitle
+            sourceTitle: isImportedAppleEvent ? nil : entry?.sourceTitle,
+            sourceSeriesIdentifier: nil
         )
 
         guard hasDate, recurrence != "Mai", let groupID else {
@@ -1198,16 +1265,16 @@ struct EntryEditor: View {
 
 struct EntryDetail: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var showDeleteSeriesConfirmation = false
+    @State private var showDeleteSeriesChoice = false
     @State private var showEditSeriesChoice = false
     let entry: CalendarEntry
     let category: AppCategory
     let palette: Palette
     let edit: (Bool) -> Void
-    let delete: () -> Void
+    let delete: (Bool) -> Void
 
     private var isRecurringSeries: Bool {
-        entry.recurrenceGroupID != nil && entry.sourceKind == nil
+        entry.recurrenceGroupID != nil && (entry.sourceKind == nil || entry.sourceKind == "event")
     }
 
     var body: some View {
@@ -1243,11 +1310,11 @@ struct EntryDetail: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
-                    Button(isRecurringSeries ? "Elimina tutta la serie" : "Elimina impegno", role: .destructive) {
+                    Button(isRecurringSeries ? "Elimina" : "Elimina impegno", role: .destructive) {
                         if isRecurringSeries {
-                            showDeleteSeriesConfirmation = true
+                            showDeleteSeriesChoice = true
                         } else {
-                            delete()
+                            delete(false)
                         }
                     }
                 }
@@ -1272,14 +1339,15 @@ struct EntryDetail: View {
                 Text("Puoi modificare soltanto la data selezionata oppure aggiornare tutte le occorrenze della serie.")
             }
             .confirmationDialog(
-                "Eliminare tutte le occorrenze?",
-                isPresented: $showDeleteSeriesConfirmation,
+                "Eliminare l'impegno ricorrente?",
+                isPresented: $showDeleteSeriesChoice,
                 titleVisibility: .visible
             ) {
-                Button("Elimina tutta la serie", role: .destructive, action: delete)
+                Button("Solo questa occorrenza", role: .destructive) { delete(false) }
+                Button("Tutta la serie", role: .destructive) { delete(true) }
                 Button("Annulla", role: .cancel) {}
             } message: {
-                Text("Verranno eliminate tutte le date di questo impegno ricorrente, non soltanto quella selezionata.")
+                Text("Puoi rimuovere soltanto questa data oppure tutte le occorrenze della serie da Organizza. Apple Calendar non verrà modificato.")
             }
         }
         .tint(palette.gold)
