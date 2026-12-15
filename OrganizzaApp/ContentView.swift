@@ -139,7 +139,11 @@ struct ContentView: View {
     @State private var calendarImportAlert = ""
     @Environment(\.scenePhase) private var scenePhase
     private var p: Palette { Palette(dark: scheme == .dark) }
-    private var visible: [CalendarEntry] { selectedCategories.isEmpty ? store.entries : store.entries.filter { selectedCategories.contains($0.categoryID) } }
+    private var visible: [CalendarEntry] {
+        selectedCategories.isEmpty
+            ? store.entries
+            : store.entries.filter { selectedCategories.contains($0.categoryID) || $0.needsReview == true }
+    }
 
     var body: some View {
         Group { isHome ? AnyView(home) : AnyView(calendarScreen) }
@@ -613,6 +617,7 @@ struct ContentView: View {
         // Apple Calendar: import recent and upcoming events, preserving Organizza IDs,
         // categories and review state across synchronizations.
         do {
+            let previousAuthorization = EKEventStore.authorizationStatus(for: .event)
             try await eventStore.requestFullAccessToEvents()
             guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else {
                 throw NSError(
@@ -620,6 +625,9 @@ struct ContentView: View {
                     code: 1,
                     userInfo: [NSLocalizedDescriptionKey: "Organizza non dispone dell'accesso completo agli eventi di Apple Calendar."]
                 )
+            }
+            if previousAuthorization != .fullAccess {
+                eventStore.reset()
             }
             eventStore.refreshSourcesIfNecessary()
             let now = Date()
