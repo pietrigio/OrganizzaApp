@@ -37,6 +37,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     private let categoryKey = "organizza.categories"
     private let entryKey = "organizza.entries"
     private let excludedCalendarEventKey = "organizza.excludedCalendarEventIDs"
+    let appleEventStore = EKEventStore()
     private var excludedCalendarEventIDs: Set<String>
 
     init() {
@@ -134,6 +135,8 @@ struct ContentView: View {
     @State private var importAgain = false
     @State private var hasStartedInitialAppleSync = false
     @State private var showImportReview = false
+    @State private var showCalendarImportAlert = false
+    @State private var calendarImportAlert = ""
     @Environment(\.scenePhase) private var scenePhase
     private var p: Palette { Palette(dark: scheme == .dark) }
     private var visible: [CalendarEntry] { selectedCategories.isEmpty ? store.entries : store.entries.filter { selectedCategories.contains($0.categoryID) } }
@@ -153,7 +156,7 @@ struct ContentView: View {
                     Task { await importAppleData() }
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged, object: store.appleEventStore)) { _ in
                 Task { await importAppleData() }
             }
             .onChange(of: selectedDate) { _, newValue in
@@ -202,6 +205,11 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showSearch) { SearchView(store: store, palette: p) { detail = $0 } }
             .sheet(isPresented: $showImportReview) { ImportReviewView(store: store, palette: p) }
+            .alert("Sincronizzazione Apple Calendar", isPresented: $showCalendarImportAlert) {
+                Button("OK", role: .cancel) { }
+            } message: {
+                Text(calendarImportAlert)
+            }
 
     }
 
@@ -600,12 +608,19 @@ struct ContentView: View {
             }
         }
 
-        let eventStore = EKEventStore()
+        let eventStore = store.appleEventStore
 
         // Apple Calendar: import recent and upcoming events, preserving Organizza IDs,
         // categories and review state across synchronizations.
         do {
             try await eventStore.requestFullAccessToEvents()
+            guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else {
+                throw NSError(
+                    domain: "Organizza.CalendarAccess",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "Organizza non dispone dell'accesso completo agli eventi di Apple Calendar."]
+                )
+            }
             eventStore.refreshSourcesIfNecessary()
             let now = Date()
             // Mantiene visibili anche gli eventi storici nella vista Totale e in Scaduti.
@@ -648,19 +663,14 @@ struct ContentView: View {
                 let identifier = event.eventIdentifier ?? event.calendarItemIdentifier
                 let old = previous[identifier]
                 let incomingTitle = event.title?.isEmpty == false ? event.title! : "Evento senza titolo"
-                let sourceCalendarName = event.calendar.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                let calendarName = sourceCalendarName.lowercased()
+                let calendarName = event.calendar.title.lowercased()
                 let isHoliday = calendarName.contains("festività") || calendarName.contains("festivita") || calendarName.contains("holiday")
-                let matchingCategory = store.categories.first {
-                    $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        .localizedCaseInsensitiveCompare(sourceCalendarName) == .orderedSame
-                }
                 let titleWasCustomized = old.map { $0.sourceTitle != nil && $0.title != $0.sourceTitle } ?? false
                 let sourceChanged = old == nil || old?.sourceTitle != incomingTitle || old?.date != event.startDate || old?.endDate != event.endDate
                 return CalendarEntry(
                     id: old?.id ?? UUID(),
                     title: incomingTitle,
-                    categoryID: isHoliday ? holidayCategory : (old?.sourceKind == "holiday" ? holidayCategory : (old?.categoryID ?? matchingCategory?.id ?? eventCategory)),
+                    categoryID: isHoliday ? holidayCategory : (old?.sourceKind == "holiday" ? holidayCategory : (old?.categoryID ?? eventCategory)),
                     date: event.startDate,
                     endDate: event.endDate,
                     notes: event.notes ?? old?.notes ?? "",
@@ -670,14 +680,25 @@ struct ContentView: View {
                     sourceIdentifier: identifier,
                     sourceKind: isHoliday ? "holiday" : "event",
                     recurrenceGroupID: seriesGroupIDs[event.calendarItemIdentifier],
-                    needsReview: (isHoliday || matchingCategory != nil) ? false : (sourceChanged ? true : (old?.needsReview ?? false)),
+                    needsReview: isHoliday ? false : (sourceChanged ? true : (old?.needsReview ?? false)),
                     sourceTitle: incomingTitle,
                     sourceSeriesIdentifier: seriesGroupIDs[event.calendarItemIdentifier] == nil ? nil : event.calendarItemIdentifier
                 )
             }
-            store.entries.removeAll { $0.sourceKind == "event" || $0.sourceKind == "holiday" }
-            store.entries.append(contentsOf: imported)
+            // Non cancellare mai gli eventi già importati se EventKit restituisce
+            // una lista vuota: può succedere durante l'aggiornamento delle sorgenti.
+            if !imported.isEmpty {
+                store.entries.removeAll { $0.sourceKind == "event" || $0.sourceKind == "holiday" }
+                store.entries.append(contentsOf: imported)
+            }
         } catch {
+            let status = EKEventStore.authorizationStatus(for: .event)
+            if status == .denied || status == .restricted || status == .writeOnly {
+                calendarImportAlert = "Organizza non ha l'accesso completo al Calendario. Su iPhone apri Impostazioni → Privacy e sicurezza → Calendari → Organizza e abilita l'accesso completo."
+            } else {
+                calendarImportAlert = "Non riesco a leggere Apple Calendar: \(error.localizedDescription)"
+            }
+            showCalendarImportAlert = true
             print("Organizza: sincronizzazione Apple Calendar non riuscita: \(error)")
         }
 
