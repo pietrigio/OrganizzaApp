@@ -37,11 +37,14 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     private let categoryKey = "organizza.categories"
     private let entryKey = "organizza.entries"
     private let excludedCalendarEventKey = "organizza.excludedCalendarEventIDs"
+    private let excludedCalendarSeriesKey = "organizza.excludedCalendarSeriesIDs"
     private var excludedCalendarEventIDs: Set<String>
+    private var excludedCalendarSeriesIDs: Set<String>
 
     init() {
         let d = UserDefaults.standard
         excludedCalendarEventIDs = Set(d.stringArray(forKey: excludedCalendarEventKey) ?? [])
+        excludedCalendarSeriesIDs = Set(d.stringArray(forKey: excludedCalendarSeriesKey) ?? [])
         if let data = d.data(forKey: categoryKey), let value = try? JSONDecoder().decode([AppCategory].self, from: data) {
             categories = value
         } else {
@@ -65,6 +68,13 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         excludedCalendarEventIDs.insert(identifier)
         UserDefaults.standard.set(Array(excludedCalendarEventIDs), forKey: excludedCalendarEventKey)
     }
+    func isCalendarSeriesExcluded(_ identifier: String) -> Bool {
+        excludedCalendarSeriesIDs.contains(identifier)
+    }
+    func excludeCalendarSeries(_ identifier: String) {
+        excludedCalendarSeriesIDs.insert(identifier)
+        UserDefaults.standard.set(Array(excludedCalendarSeriesIDs), forKey: excludedCalendarSeriesKey)
+    }
     func persist() {
         if let data = try? JSONEncoder().encode(categories) { UserDefaults.standard.set(data, forKey: categoryKey) }
         if let data = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(data, forKey: entryKey) }
@@ -86,6 +96,11 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
             targets = entries.filter {
                 $0.recurrenceGroupID == groupID &&
                 ($0.sourceKind == nil || $0.sourceKind == "event")
+            }
+            // Escludi l’intera serie dalla futura importazione, non soltanto
+            // le occorrenze già presenti nell’intervallo EventKit corrente.
+            for seriesID in Set(targets.compactMap(\.sourceSeriesIdentifier)) {
+                excludeCalendarSeries(seriesID)
             }
         } else {
             targets = [entry]
@@ -150,9 +165,12 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     private var p: Palette { Palette(dark: scheme == .dark) }
     private var visible: [CalendarEntry] {
-        selectedCategories.isEmpty
-            ? store.entries
-            : store.entries.filter { selectedCategories.contains($0.categoryID) || $0.needsReview == true }
+        // Gli eventi Apple restano fuori dal calendario finché non vengono
+        // classificati oppure esplicitamente archiviati dalla schermata di revisione.
+        let organizedEntries = store.entries.filter { $0.needsReview != true }
+        return selectedCategories.isEmpty
+            ? organizedEntries
+            : organizedEntries.filter { selectedCategories.contains($0.categoryID) }
     }
 
     var body: some View {
@@ -622,12 +640,18 @@ struct ContentView: View {
             let startDate = Calendar.current.date(byAdding: .day, value: -90, to: now) ?? now
             let endDate = Calendar.current.date(byAdding: .year, value: 2, to: now) ?? now
             let predicate = eventStore.predicateForEvents(withStart: startDate, end: endDate, calendars: nil)
+            func seriesKey(for event: EKEvent) -> String {
+                let externalID = event.calendarItemExternalIdentifier ?? ""
+                let stableID = externalID.isEmpty ? event.calendarItemIdentifier : externalID
+                return "\(event.calendar.calendarIdentifier)::\(stableID)"
+            }
             let events = eventStore.events(matching: predicate).filter { event in
                 let calendarName = event.calendar.title.lowercased()
                 let identifier = event.eventIdentifier ?? event.calendarItemIdentifier
                 return !calendarName.contains("compleann") &&
                     !calendarName.contains("birthday") &&
-                    !store.isCalendarEventExcluded(identifier)
+                    !store.isCalendarEventExcluded(identifier) &&
+                    !store.isCalendarSeriesExcluded(seriesKey(for: event))
             }
             let eventCategory = store.ensureDefaultCategory()
             let holidayCategory = ensureCategory("Festività", in: &store.categories, color: "78909C")
@@ -635,18 +659,19 @@ struct ContentView: View {
                 $0.sourceKind == "event" || $0.sourceKind == "holiday"
             }
 
-            // L'external identifier identifica la serie; l' occurrenceDate identifica
-            // la singola data. Così ogni domenica conserva un ID locale distinto.
-            func seriesKey(for event: EKEvent) -> String {
-                let externalID = event.calendarItemExternalIdentifier ?? ""
-                let stableID = externalID.isEmpty ? event.calendarItemIdentifier : externalID
-                return "\(event.calendar.calendarIdentifier)::\(stableID)"
-            }
-
-            func occurrenceIdentifier(for event: EKEvent) -> String {
+            func legacyOccurrenceIdentifier(for event: EKEvent) -> String {
                 let originalOccurrence = event.occurrenceDate ?? event.startDate ?? .distantPast
                 let timestamp = Int64(originalOccurrence.timeIntervalSince1970.rounded())
                 return "\(seriesKey(for: event))::occurrence::\(timestamp)"
+            }
+
+            func occurrenceIdentifier(for event: EKEvent) -> String {
+                // Gli eventi singoli usano un ID stabile anche se su Apple
+                // vengono spostati o modificati; le serie distinguono le date.
+                guard event.hasRecurrenceRules || event.occurrenceDate != nil else {
+                    return "\(seriesKey(for: event))::single"
+                }
+                return legacyOccurrenceIdentifier(for: event)
             }
 
             func previousEntry(for event: EKEvent) -> CalendarEntry? {
@@ -654,8 +679,15 @@ struct ContentView: View {
                 if let exact = previous.first(where: { $0.sourceIdentifier == occurrenceID }) {
                     return exact
                 }
+                // Migra gli ID della versione precedente, che usava la data anche
+                // per gli eventi singoli.
+                let oldOccurrenceID = legacyOccurrenceIdentifier(for: event)
+                if oldOccurrenceID != occurrenceID,
+                   let old = previous.first(where: { $0.sourceIdentifier == oldOccurrenceID }) {
+                    return old
+                }
 
-                // Migra gli eventi salvati dalle versioni precedenti, che usavano
+                // Migra gli eventi salvati dalle versioni più vecchie, che usavano
                 // un unico eventIdentifier anche per più occorrenze ricorrenti.
                 let legacyID = event.eventIdentifier ?? event.calendarItemIdentifier
                 return previous.first(where: {
@@ -677,10 +709,11 @@ struct ContentView: View {
 
             let eventsBySeries = Dictionary(grouping: events, by: { seriesKey(for: $0) })
             let eventIDsBySeries = Dictionary(grouping: events, by: { seriesKey(for: $0) }).mapValues {
-                Set($0.flatMap { [occurrenceIdentifier(for: $0), $0.eventIdentifier ?? $0.calendarItemIdentifier] })
+                Set($0.flatMap { [occurrenceIdentifier(for: $0), legacyOccurrenceIdentifier(for: $0), $0.eventIdentifier ?? $0.calendarItemIdentifier] })
             }
 
             var seriesGroupIDs: [String: UUID] = [:]
+            var previouslyImportedSeriesIDs = Set<String>()
             for (seriesIdentifier, occurrences) in eventsBySeries {
                 let isRecurringSeries = occurrences.count > 1 || occurrences.contains { $0.hasRecurrenceRules }
                 guard isRecurringSeries else { continue }
@@ -689,9 +722,14 @@ struct ContentView: View {
                 let existingGroup = store.entries.first {
                     $0.recurrenceGroupID != nil &&
                     ($0.sourceSeriesIdentifier == seriesIdentifier ||
-                     ( $0.sourceIdentifier.map { occurrenceIDs.contains($0) } ?? false))
+                     ($0.sourceIdentifier.map { occurrenceIDs.contains($0) } ?? false))
                 }?.recurrenceGroupID
-                seriesGroupIDs[seriesIdentifier] = existingGroup ?? UUID()
+                if let existingGroup {
+                    seriesGroupIDs[seriesIdentifier] = existingGroup
+                    previouslyImportedSeriesIDs.insert(seriesIdentifier)
+                } else {
+                    seriesGroupIDs[seriesIdentifier] = UUID()
+                }
             }
 
             var insertedEvents: [CalendarEntry] = []
@@ -704,6 +742,7 @@ struct ContentView: View {
                 guard !identifier.isEmpty,
                       seenIdentifiers.insert(identifier).inserted,
                       !store.isCalendarEventExcluded(identifier),
+                      !store.isCalendarEventExcluded(legacyOccurrenceIdentifier(for: event)),
                       !store.isCalendarEventExcluded(legacyIdentifier) else { continue }
 
                 let seriesIdentifier = seriesKey(for: event)
@@ -715,15 +754,27 @@ struct ContentView: View {
                 // Gli eventi già importati non vengono mai cancellati o sovrascritti:
                 // modifiche e cancellazioni in Apple Calendar non modificano Organizza.
                 if let old = previousEntry(for: event) {
+                    // Un evento già acquisito è di proprietà di Organizza: Apple
+                    // non può aggiornarne titolo, data, orario, note o ripetizione.
+                    // Qui si esegue soltanto la migrazione degli identificativi e
+                    // il collegamento iniziale delle vecchie serie importate.
                     var repaired = old
                     repaired.sourceIdentifier = identifier
-                    if let groupID {
+                    if old.recurrenceGroupID == nil, let groupID {
                         repaired.recurrenceGroupID = groupID
                         repaired.sourceSeriesIdentifier = seriesIdentifier
-                        repaired.recurrenceFrequency = recurrenceFrequency ?? repaired.recurrenceFrequency
-                        repaired.recurrenceEnd = recurrenceEnd ?? repaired.recurrenceEnd
+                        repaired.recurrenceFrequency = recurrenceFrequency
+                        repaired.recurrenceEnd = recurrenceEnd
+                    } else if old.recurrenceGroupID != nil && old.sourceSeriesIdentifier == nil {
+                        repaired.sourceSeriesIdentifier = seriesIdentifier
                     }
                     if repaired != old { repairedOccurrences.append(repaired) }
+                    continue
+                }
+
+                // La serie è già stata acquisita: non importare occorrenze nuove
+                // create successivamente o rese visibili da modifiche su Apple.
+                if previouslyImportedSeriesIDs.contains(seriesIdentifier) {
                     continue
                 }
 
@@ -1070,8 +1121,6 @@ struct ImportReviewView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: CalendarStore
     let palette: Palette
-    @State private var draftCategories: [UUID: UUID] = [:]
-
     private var pending: [CalendarEntry] {
         let allPending = store.entries.filter { $0.needsReview == true }.sorted {
             ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture)
@@ -1084,8 +1133,7 @@ struct ImportReviewView: View {
         }
     }
 
-    private func saveCategory(for item: CalendarEntry) {
-        let selectedCategory = draftCategories[item.id] ?? item.categoryID
+    private func updateReviewState(for item: CalendarEntry, categoryID: UUID? = nil) {
         let targets: [CalendarEntry]
         if let groupID = item.recurrenceGroupID, item.sourceKind == "event" {
             targets = store.entries.filter { $0.recurrenceGroupID == groupID && $0.sourceKind == "event" }
@@ -1093,7 +1141,7 @@ struct ImportReviewView: View {
             targets = [item]
         }
         for var target in targets {
-            target.categoryID = selectedCategory
+            if let categoryID { target.categoryID = categoryID }
             target.needsReview = false
             store.update(target)
         }
@@ -1115,15 +1163,17 @@ struct ImportReviewView: View {
                                     Text("Senza scadenza").font(.caption).foregroundStyle(.secondary)
                                 }
                                 Picker("Categoria", selection: Binding(
-                                    get: { draftCategories[item.id] ?? item.categoryID },
-                                    set: { draftCategories[item.id] = $0 }
+                                    get: { item.categoryID },
+                                    set: { newCategory in
+                                        updateReviewState(for: item, categoryID: newCategory)
+                                    }
                                 )) {
                                     ForEach(store.categories) { category in
                                         Text(category.name).tag(category.id)
                                     }
                                 }
-                                Button("Salva categoria") {
-                                    saveCategory(for: item)
+                                Button("Conferma e archivia") {
+                                    updateReviewState(for: item)
                                 }
                                 .font(.subheadline.bold())
                             }
@@ -1136,7 +1186,14 @@ struct ImportReviewView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Chiudi") { dismiss() }
+                    Button("Fine") {
+                        // Chiudere la revisione equivale a saltarla:
+                        // gli eventi rimasti in sospeso vengono mostrati nel calendario.
+                        for item in pending {
+                            updateReviewState(for: item)
+                        }
+                        dismiss()
+                    }
                 }
             }
         }
