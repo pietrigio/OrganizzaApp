@@ -656,7 +656,7 @@ struct ContentView: View {
                 $0.sourceKind == "event" || $0.sourceKind == "holiday"
             }
 
-             func occurrenceIdentifier(for event: EKEvent) -> String {
+            func occurrenceIdentifier(for event: EKEvent) -> String {
                 let originalOccurrence = event.occurrenceDate ?? event.startDate ?? .distantPast
                 let timestamp = Int64(originalOccurrence.timeIntervalSince1970.rounded())
                 return "\(seriesKey(for: event))::occurrence::\(timestamp)"
