@@ -23,6 +23,8 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     var sourceIdentifier: String? = nil
     var sourceKind: String? = nil
     var recurrenceGroupID: UUID? = nil
+    var recurrenceSeriesID: UUID? = nil
+    var recurrenceOriginSeriesIdentifier: String? = nil
     var recurrenceFrequency: String? = nil
     var recurrenceEnd: Date? = nil
     var needsReview: Bool? = nil
@@ -50,7 +52,20 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         } else {
             categories = [AppCategory(name: "Predefinito", hex: "8B929B"), AppCategory(name: "Università", hex: "3988DB"), AppCategory(name: "Viaggi", hex: "D6A64B"), AppCategory(name: "Svago", hex: "A875C9"), AppCategory(name: "Lavoro", hex: "42A878"), AppCategory(name: "Promemoria", hex: "E56A63"), AppCategory(name: "Personale", hex: "8B929B"), AppCategory(name: "Compleanni", hex: "D98AA7")]
         }
-        if let data = d.data(forKey: entryKey), let value = try? JSONDecoder().decode([CalendarEntry].self, from: data) { entries = value } else { entries = [] }
+        if let data = d.data(forKey: entryKey), let value = try? JSONDecoder().decode([CalendarEntry].self, from: data) {
+            entries = value.map { item in
+                var migrated = item
+                if migrated.recurrenceSeriesID == nil {
+                    migrated.recurrenceSeriesID = migrated.recurrenceGroupID
+                }
+                if migrated.recurrenceOriginSeriesIdentifier == nil {
+                    migrated.recurrenceOriginSeriesIdentifier = migrated.sourceSeriesIdentifier
+                }
+                return migrated
+            }
+        } else {
+            entries = []
+        }
         if !categories.contains(where: { $0.name == "Predefinito" }) {
             categories.insert(AppCategory(name: "Predefinito", hex: "8B929B"), at: 0)
         }
@@ -95,29 +110,38 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         entries.append(contentsOf: replacements)
         for entry in replacements { schedule(entry) }
     }
-    func delete(_ entry: CalendarEntry, entireSeries: Bool = true) {
-        let isCalendarImport = entry.sourceKind == "event"
+    func delete(_ entry: CalendarEntry, scope: RecurrenceDeleteScope) {
         let targets: [CalendarEntry]
-        if entireSeries,
-           let groupID = entry.recurrenceGroupID,
-           (entry.sourceKind == nil || isCalendarImport) {
-            // Una singola occorrenza modificata diventa locale ma resta collegata
-            // alla serie: l'eliminazione/modifica dell'intera serie la includerà.
+        switch scope {
+        case .occurrence:
+            targets = [entry]
+        case .segment:
+            guard let groupID = entry.recurrenceGroupID else {
+                targets = [entry]
+                break
+            }
             targets = entries.filter {
                 $0.recurrenceGroupID == groupID &&
                 ($0.sourceKind == nil || $0.sourceKind == "event")
             }
-            // Escludi l’intera serie dalla futura importazione, non soltanto
-            // le occorrenze già presenti nell’intervallo EventKit corrente.
-            for seriesID in Set(targets.compactMap(\.sourceSeriesIdentifier)) {
-                excludeCalendarSeries(seriesID)
+        case .series:
+            let seriesID = entry.recurrenceSeriesID ?? entry.recurrenceGroupID
+            guard let seriesID else {
+                targets = [entry]
+                break
             }
-        } else {
-            targets = [entry]
+            targets = entries.filter {
+                ($0.recurrenceSeriesID ?? $0.recurrenceGroupID) == seriesID &&
+                ($0.sourceKind == nil || $0.sourceKind == "event")
+            }
         }
 
-        // L'eliminazione è soltanto locale. Ricordiamo gli ID per non reimportare
-        // gli elementi che l'utente ha scelto di rimuovere da Organizza.
+        let importedSeriesIDs = Set(targets.flatMap {
+            [$0.sourceSeriesIdentifier, $0.recurrenceOriginSeriesIdentifier].compactMap { $0 }
+        })
+        for identifier in importedSeriesIDs {
+            excludeCalendarSeries(identifier)
+        }
         for target in targets where target.sourceKind == "event" {
             if let sourceIdentifier = target.sourceIdentifier {
                 excludeCalendarEvent(sourceIdentifier)
@@ -145,6 +169,12 @@ enum RecurrenceEditScope {
     case entireSeries
     case fromThisOccurrence
     case customRange(start: Date, end: Date)
+}
+
+enum RecurrenceDeleteScope {
+    case occurrence
+    case segment
+    case series
 }
 
 private struct EntryEditorRequest: Identifiable {
@@ -239,8 +269,8 @@ struct ContentView: View {
                         )
                         detail = nil
                     },
-                    delete: { entireSeries in
-                        store.delete(item, entireSeries: entireSeries)
+                    delete: { scope in
+                        store.delete(item, scope: scope)
                         detail = nil
                     }
                 )
@@ -782,11 +812,21 @@ struct ContentView: View {
                     repaired.sourceIdentifier = identifier
                     if old.recurrenceGroupID == nil, let groupID {
                         repaired.recurrenceGroupID = groupID
+                        repaired.recurrenceSeriesID = groupID
+                        repaired.recurrenceOriginSeriesIdentifier = seriesIdentifier
                         repaired.sourceSeriesIdentifier = seriesIdentifier
                         repaired.recurrenceFrequency = recurrenceFrequency
                         repaired.recurrenceEnd = recurrenceEnd
-                    } else if old.recurrenceGroupID != nil && old.sourceSeriesIdentifier == nil {
-                        repaired.sourceSeriesIdentifier = seriesIdentifier
+                    } else if old.recurrenceGroupID != nil {
+                        if repaired.recurrenceSeriesID == nil {
+                            repaired.recurrenceSeriesID = old.recurrenceGroupID
+                        }
+                        if repaired.recurrenceOriginSeriesIdentifier == nil {
+                            repaired.recurrenceOriginSeriesIdentifier = seriesIdentifier
+                        }
+                        if repaired.sourceSeriesIdentifier == nil {
+                            repaired.sourceSeriesIdentifier = seriesIdentifier
+                        }
                     }
                     if repaired != old { repairedOccurrences.append(repaired) }
                     continue
@@ -818,6 +858,8 @@ struct ContentView: View {
                     sourceIdentifier: identifier,
                     sourceKind: isHoliday ? "holiday" : "event",
                     recurrenceGroupID: groupID,
+                    recurrenceSeriesID: groupID,
+                    recurrenceOriginSeriesIdentifier: groupID == nil ? nil : seriesIdentifier,
                     recurrenceFrequency: recurrenceFrequency,
                     recurrenceEnd: recurrenceEnd,
                     needsReview: !isHoliday,
@@ -1409,6 +1451,12 @@ struct EntryEditor: View {
         if copy.sourceKind == "event", let sourceID = copy.sourceIdentifier {
             store.excludeCalendarEvent(sourceID)
         }
+        if copy.recurrenceSeriesID == nil {
+            copy.recurrenceSeriesID = copy.recurrenceGroupID
+        }
+        if copy.recurrenceOriginSeriesIdentifier == nil {
+            copy.recurrenceOriginSeriesIdentifier = copy.sourceSeriesIdentifier
+        }
         copy.sourceIdentifier = nil
         copy.sourceKind = nil
         copy.sourceTitle = nil
@@ -1501,27 +1549,26 @@ struct EntryEditor: View {
             newDates = shifted
         }
 
+        let permanentSeriesID = selected.recurrenceSeriesID ?? groupID
         let beforeGroupID: UUID? = before.isEmpty ? nil : groupID
-        let targetGroupID: UUID? = recurrence == "Mai"
-            ? nil
-            : (before.isEmpty ? groupID : UUID())
-        let afterGroupID: UUID? = after.isEmpty
-            ? nil
-            : (before.isEmpty && targetGroupID == nil ? groupID : UUID())
+        let targetGroupID: UUID? = before.isEmpty ? groupID : UUID()
+        let afterGroupID: UUID? = after.isEmpty ? nil : UUID()
 
         var replacements: [CalendarEntry] = []
         for var item in before {
             item.recurrenceGroupID = beforeGroupID
+            item.recurrenceSeriesID = permanentSeriesID
             item.recurrenceEnd = before.last?.date
             replacements.append(item)
         }
         for var item in after {
             item.recurrenceGroupID = afterGroupID
+            item.recurrenceSeriesID = permanentSeriesID
             item.recurrenceEnd = after.last?.date
             replacements.append(item)
         }
 
-        let targetGroupForOccurrences = recurrence == "Mai" ? nil : targetGroupID
+        let targetGroupForOccurrences = targetGroupID
         let duration = max(60, endDate.timeIntervalSince(date))
         for (index, newStart) in newDates.enumerated() {
             var occurrence = index < targetOriginal.count
@@ -1541,6 +1588,7 @@ struct EntryEditor: View {
             occurrence.reminderEnabled = notify
             occurrence.reminderHours = hours
             occurrence.recurrenceGroupID = targetGroupForOccurrences
+            occurrence.recurrenceSeriesID = permanentSeriesID
             occurrence.recurrenceFrequency = recurrence == "Mai" ? nil : recurrence
             occurrence.recurrenceEnd = recurrence == "Mai" ? nil : recurrenceEnd
             occurrence.sourceIdentifier = nil
@@ -1633,7 +1681,7 @@ struct EntryEditor: View {
 
         let importedAppleEvent = entry?.sourceKind == "event"
         if let entry {
-            store.delete(entry, entireSeries: false)
+            store.delete(entry, scope: .occurrence)
         }
 
         let groupID = recurrence == "Mai" ? nil : UUID()
@@ -1650,6 +1698,7 @@ struct EntryEditor: View {
             sourceIdentifier: importedAppleEvent ? nil : entry?.sourceIdentifier,
             sourceKind: importedAppleEvent ? nil : entry?.sourceKind,
             recurrenceGroupID: groupID,
+            recurrenceSeriesID: groupID,
             recurrenceFrequency: recurrence == "Mai" ? nil : recurrence,
             recurrenceEnd: recurrence == "Mai" ? nil : recurrenceEnd,
             needsReview: false,
@@ -1683,6 +1732,7 @@ struct EntryEditor: View {
                 reminderHours: base.reminderHours,
                 completed: occurrenceDate == date ? base.completed : false,
                 recurrenceGroupID: groupID,
+                recurrenceSeriesID: groupID,
                 recurrenceFrequency: recurrence,
                 recurrenceEnd: recurrenceEnd
             )
@@ -1702,7 +1752,7 @@ struct EntryDetail: View {
     let palette: Palette
     let recurrenceRangeEnd: Date?
     let edit: (RecurrenceEditScope) -> Void
-    let delete: (Bool) -> Void
+    let delete: (RecurrenceDeleteScope) -> Void
 
     private var isRecurringSeries: Bool {
         entry.recurrenceGroupID != nil && (entry.sourceKind == nil || entry.sourceKind == "event")
@@ -1749,7 +1799,7 @@ struct EntryDetail: View {
                         if isRecurringSeries {
                             showDeleteSeriesChoice = true
                         } else {
-                            delete(false)
+                            delete(.occurrence)
                         }
                     }
                 }
@@ -1780,11 +1830,12 @@ struct EntryDetail: View {
                 isPresented: $showDeleteSeriesChoice,
                 titleVisibility: .visible
             ) {
-                Button("Solo questa occorrenza", role: .destructive) { delete(false) }
-                Button("Tutta la serie", role: .destructive) { delete(true) }
+                Button("Solo questa occorrenza", role: .destructive) { delete(.occurrence) }
+                Button("Questo segmento", role: .destructive) { delete(.segment) }
+                Button("Tutta la serie", role: .destructive) { delete(.series) }
                 Button("Annulla", role: .cancel) {}
             } message: {
-                Text("Puoi rimuovere soltanto questa data oppure tutte le occorrenze della serie da Organizza. Apple Calendar non verrà modificato.")
+                Text("Puoi eliminare questa data, tutte le occorrenze di questo segmento oppure l'intera serie, comprese le parti modificate in precedenza. Apple Calendar non verrà modificato.")
             }
             .sheet(isPresented: $showRangePicker) {
                 RecurrenceRangePicker(
