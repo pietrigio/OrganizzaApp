@@ -641,10 +641,9 @@ struct ContentView: View {
             }
 
             func occurrenceIdentifier(for event: EKEvent) -> String {
-                let baseID = event.eventIdentifier ?? event.calendarItemIdentifier
                 let originalOccurrence = event.occurrenceDate ?? event.startDate
                 let timestamp = Int64(originalOccurrence.timeIntervalSince1970.rounded())
-                return "\(baseID)::occurrence::\(timestamp)"
+                return "\(seriesKey(for: event))::occurrence::\(timestamp)"
             }
 
             func previousEntry(for event: EKEvent) -> CalendarEntry? {
