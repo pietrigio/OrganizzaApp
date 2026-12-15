@@ -37,7 +37,6 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     private let categoryKey = "organizza.categories"
     private let entryKey = "organizza.entries"
     private let excludedCalendarEventKey = "organizza.excludedCalendarEventIDs"
-    let appleEventStore = EKEventStore()
     private var excludedCalendarEventIDs: Set<String>
 
     init() {
@@ -132,7 +131,6 @@ struct ContentView: View {
     @State private var showExpired = false
     @State private var showSearch = false
     @State private var importingAppleData = false
-    @State private var importAgain = false
     @State private var hasStartedInitialAppleSync = false
     @State private var showImportReview = false
     @State private var showCalendarImportAlert = false
@@ -159,9 +157,6 @@ struct ContentView: View {
                 if newPhase == .active {
                     Task { await importAppleData() }
                 }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged, object: store.appleEventStore)) { _ in
-                Task { await importAppleData() }
             }
             .onChange(of: selectedDate) { _, newValue in
                 month = Calendar.current.dateInterval(of: .month, for: newValue)?.start ?? newValue
@@ -599,40 +594,20 @@ struct ContentView: View {
         month = Calendar.current.dateInterval(of: .month, for: selectedDate)?.start ?? selectedDate
     }
     private func importAppleData() async {
-        guard !importingAppleData else {
-            importAgain = true
-            return
-        }
+        guard !importingAppleData else { return }
         importingAppleData = true
-        defer {
-            importingAppleData = false
-            if importAgain {
-                importAgain = false
-                Task { await importAppleData() }
-            }
-        }
+        defer { importingAppleData = false }
 
-        let eventStore = store.appleEventStore
+        // Come nella build #62: un EKEventStore nuovo per ogni sincronizzazione.
+        let eventStore = EKEventStore()
 
         // Apple Calendar: import recent and upcoming events, preserving Organizza IDs,
         // categories and review state across synchronizations.
         do {
-            let previousAuthorization = EKEventStore.authorizationStatus(for: .event)
             try await eventStore.requestFullAccessToEvents()
-            guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else {
-                throw NSError(
-                    domain: "Organizza.CalendarAccess",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Organizza non dispone dell'accesso completo agli eventi di Apple Calendar."]
-                )
-            }
-            if previousAuthorization != .fullAccess {
-                eventStore.reset()
-            }
-            eventStore.refreshSourcesIfNecessary()
             let now = Date()
-            // Mantiene visibili anche gli eventi storici nella vista Totale e in Scaduti.
-            let startDate = Calendar.current.date(byAdding: .year, value: -10, to: now) ?? now
+            // Stesso intervallo della build #62, che importava correttamente gli eventi.
+            let startDate = Calendar.current.date(byAdding: .day, value: -90, to: now) ?? now
             let endDate = Calendar.current.date(byAdding: .year, value: 2, to: now) ?? now
             let predicate = eventStore.predicateForEvents(withStart: startDate, end: endDate, calendars: nil)
             let events = eventStore.events(matching: predicate).filter { event in
