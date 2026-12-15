@@ -641,7 +641,7 @@ struct ContentView: View {
             }
 
             func occurrenceIdentifier(for event: EKEvent) -> String {
-                let originalOccurrence = event.occurrenceDate ?? event.startDate
+                let originalOccurrence = event.occurrenceDate ?? event.startDate ?? .distantPast
                 let timestamp = Int64(originalOccurrence.timeIntervalSince1970.rounded())
                 return "\(seriesKey(for: event))::occurrence::\(timestamp)"
             }
