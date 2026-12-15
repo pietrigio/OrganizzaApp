@@ -28,6 +28,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     var recurrenceEnd: Date? = nil
     var needsReview: Bool? = nil
     var sourceTitle: String? = nil
+    var sourceSeriesIdentifier: String? = nil
 }
 
 @MainActor final class CalendarStore: ObservableObject {
@@ -193,7 +194,9 @@ struct ContentView: View {
                 CategoryEditor(store: store, category: request.category, palette: p)
                     .id(request.id)
             }
-            .sheet(isPresented: $showExpired) { ExpiredView(store: store, palette: p) { detail = $0 } }
+            .sheet(isPresented: $showExpired) {
+                ExpiredView(store: store, selectedCategories: $selectedCategories, palette: p) { detail = $0 }
+            }
             .sheet(isPresented: $showSearch) { SearchView(store: store, palette: p) { detail = $0 } }
             .sheet(isPresented: $showImportReview) { ImportReviewView(store: store, palette: p) }
 
@@ -607,6 +610,22 @@ struct ContentView: View {
                 uniquingKeysWith: { first, _ in first }
             )
 
+            // Raggruppa le occorrenze della stessa serie Apple usando l'identificativo
+            // stabile del calendario, così la revisione riguarda l'intera serie.
+            let eventsBySeries = Dictionary(grouping: events, by: { $0.calendarItemIdentifier })
+            var seriesGroupIDs: [String: UUID] = [:]
+            for (seriesIdentifier, occurrences) in eventsBySeries {
+                let isRecurringSeries = occurrences.count > 1 || occurrences.contains {
+                    !($0.recurrenceRules ?? []).isEmpty
+                }
+                if isRecurringSeries {
+                    let existingGroup = store.entries.first {
+                        $0.sourceSeriesIdentifier == seriesIdentifier && $0.recurrenceGroupID != nil
+                    }?.recurrenceGroupID
+                    seriesGroupIDs[seriesIdentifier] = existingGroup ?? UUID()
+                }
+            }
+
             let imported = events.map { event -> CalendarEntry in
                 let identifier = event.eventIdentifier ?? event.calendarItemIdentifier
                 let old = previous[identifier]
@@ -627,8 +646,10 @@ struct ContentView: View {
                     completed: false,
                     sourceIdentifier: identifier,
                     sourceKind: isHoliday ? "holiday" : "event",
+                    recurrenceGroupID: seriesGroupIDs[event.calendarItemIdentifier],
                     needsReview: isHoliday ? false : (sourceChanged ? true : (old?.needsReview ?? false)),
-                    sourceTitle: incomingTitle
+                    sourceTitle: incomingTitle,
+                    sourceSeriesIdentifier: seriesGroupIDs[event.calendarItemIdentifier] == nil ? nil : event.calendarItemIdentifier
                 )
             }
             store.entries.removeAll { $0.sourceKind == "event" || $0.sourceKind == "holiday" }
@@ -925,8 +946,28 @@ struct ImportReviewView: View {
     let palette: Palette
 
     private var pending: [CalendarEntry] {
-        store.entries.filter { $0.needsReview == true }.sorted {
+        let allPending = store.entries.filter { $0.needsReview == true }.sorted {
             ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture)
+        }
+        var seenSeries = Set<UUID>()
+        return allPending.filter { item in
+            guard item.sourceKind == "event",
+                  let groupID = item.recurrenceGroupID else { return true }
+            return seenSeries.insert(groupID).inserted
+        }
+    }
+
+    private func updateReviewState(for item: CalendarEntry, categoryID: UUID? = nil) {
+        let targets: [CalendarEntry]
+        if let groupID = item.recurrenceGroupID, item.sourceKind == "event" {
+            targets = store.entries.filter { $0.recurrenceGroupID == groupID && $0.sourceKind == "event" }
+        } else {
+            targets = [item]
+        }
+        for var target in targets {
+            if let categoryID { target.categoryID = categoryID }
+            target.needsReview = false
+            store.update(target)
         }
     }
 
@@ -948,10 +989,7 @@ struct ImportReviewView: View {
                                 Picker("Categoria", selection: Binding(
                                     get: { item.categoryID },
                                     set: { newCategory in
-                                        var updated = item
-                                        updated.categoryID = newCategory
-                                        updated.needsReview = false
-                                        store.update(updated)
+                                        updateReviewState(for: item, categoryID: newCategory)
                                     }
                                 )) {
                                     ForEach(store.categories) { category in
@@ -959,9 +997,7 @@ struct ImportReviewView: View {
                                     }
                                 }
                                 Button("Conferma e archivia") {
-                                    var updated = item
-                                    updated.needsReview = false
-                                    store.update(updated)
+                                    updateReviewState(for: item)
                                 }
                                 .font(.subheadline.bold())
                             }
@@ -975,9 +1011,8 @@ struct ImportReviewView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Fine") {
-                        for var item in pending {
-                            item.needsReview = false
-                            store.update(item)
+                        for item in pending {
+                            updateReviewState(for: item)
                         }
                         dismiss()
                     }
@@ -1062,7 +1097,8 @@ struct EntryEditor: View {
                 recurrenceFrequency: entry.recurrenceFrequency,
                 recurrenceEnd: entry.recurrenceEnd,
                 needsReview: false,
-                sourceTitle: entry.sourceTitle
+                sourceTitle: entry.sourceTitle,
+                sourceSeriesIdentifier: entry.sourceSeriesIdentifier
             )
             store.update(updated)
             dismiss()
@@ -1070,8 +1106,10 @@ struct EntryEditor: View {
         }
 
         let groupID = recurrence == "Mai" ? nil : (entry?.recurrenceGroupID ?? UUID())
-        // Elimina la vecchia serie e le notifiche associate prima di rigenerarla.
-        if let entry, entry.recurrenceGroupID != nil {
+        // Rimuove sempre l'elemento precedente prima di salvare la nuova versione.
+        // Se era già una serie, delete() elimina tutte le sue occorrenze; se era
+        // un evento singolo, evita di lasciare una copia con lo stesso ID.
+        if let entry {
             store.delete(entry)
         }
 
@@ -1237,14 +1275,73 @@ struct CategoryEditor: View {
     private func save() { if let c = category, let i = store.categories.firstIndex(where: { $0.id == c.id }) { store.categories[i].name = name; store.categories[i].hex = hex } else { store.categories.append(AppCategory(name: name, hex: hex)) }; dismiss() }
 }
 struct ExpiredView: View {
-    @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let palette: Palette; let select: (CalendarEntry) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var store: CalendarStore
+    @Binding var selectedCategories: Set<UUID>
+    let palette: Palette
+    let select: (CalendarEntry) -> Void
+
     private var items: [CalendarEntry] {
         store.entries.filter { item in
             guard let start = item.date else { return false }
-            return (item.endDate ?? start) < Date()
+            let finish = item.endDate ?? start
+            let matchesCategory = selectedCategories.isEmpty || selectedCategories.contains(item.categoryID)
+            return finish < Date() && matchesCategory
         }.sorted { ($0.endDate ?? $0.date ?? .distantPast) > ($1.endDate ?? $1.date ?? .distantPast) }
     }
-    var body: some View { NavigationStack { List(items) { e in Button { select(e); dismiss() } label: { EntryRow(entry: e, category: store.category(e), p: palette) }.disabled(e.isReadOnly).listRowBackground(palette.background) }.scrollContentBackground(.hidden).background(palette.background).navigationTitle("Eventi scaduti").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fine") { dismiss() } } } } }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button("Tutti") { selectedCategories.removeAll() }
+                                .buttonStyle(.bordered)
+                                .tint(selectedCategories.isEmpty ? palette.gold : palette.secondary)
+                            ForEach(store.categories) { category in
+                                let active = selectedCategories.contains(category.id)
+                                Button {
+                                    if active { selectedCategories.remove(category.id) }
+                                    else { selectedCategories.insert(category.id) }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Circle().fill(Color(hex: category.hex)).frame(width: 8, height: 8)
+                                        Text(category.name)
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(active ? palette.gold : palette.secondary)
+                            }
+                        }
+                    }
+                    .listRowBackground(palette.background)
+                }
+                Section("Eventi scaduti (\(items.count))") {
+                    if items.isEmpty {
+                        ContentUnavailableView("Nessun evento scaduto", systemImage: "checkmark.circle", description: Text("Prova a cambiare i tag selezionati."))
+                    } else {
+                        ForEach(items) { entry in
+                            Button { select(entry); dismiss() } label: {
+                                EntryRow(entry: entry, category: store.category(entry), p: palette)
+                            }
+                            .disabled(entry.isReadOnly)
+                            .listRowBackground(palette.background)
+                        }
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(palette.background)
+            .navigationTitle("Eventi scaduti")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fine") { dismiss() }
+                }
+            }
+        }
+        .tint(palette.gold)
+    }
 }
 struct SearchView: View {
     @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let palette: Palette; let select: (CalendarEntry) -> Void; @State private var query = ""
