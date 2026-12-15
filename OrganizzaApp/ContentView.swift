@@ -591,7 +591,8 @@ struct ContentView: View {
         do {
             try await eventStore.requestFullAccessToEvents()
             let now = Date()
-            let startDate = Calendar.current.date(byAdding: .day, value: -90, to: now) ?? now
+            // Mantiene visibili anche gli eventi storici nella vista Totale e in Scaduti.
+            let startDate = Calendar.current.date(byAdding: .year, value: -10, to: now) ?? now
             let endDate = Calendar.current.date(byAdding: .year, value: 2, to: now) ?? now
             let predicate = eventStore.predicateForEvents(withStart: startDate, end: endDate, calendars: nil)
             let events = eventStore.events(matching: predicate).filter { event in
