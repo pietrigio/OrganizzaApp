@@ -1240,6 +1240,7 @@ struct EntryEditor: View {
     @State private var recurrence = "Mai"
     @State private var recurrenceEnd = Calendar.current.date(byAdding: .year, value: 1, to: Date()) ?? Date()
     @State private var recurrenceEndManuallyChanged = false
+    @State private var showNoMatchingOccurrences = false
 
     private var isRecurringScope: Bool {
         guard entry?.recurrenceGroupID != nil else { return false }
@@ -1248,9 +1249,8 @@ struct EntryEditor: View {
     }
 
     private var scopedEntries: [CalendarEntry] {
-        guard let entry, let groupID = entry.recurrenceGroupID else {
-            return entry.map { [$0] } ?? []
-        }
+        guard let currentEntry = entry else { return [] }
+        guard let groupID = currentEntry.recurrenceGroupID else { return [currentEntry] }
         let group = store.entries.filter {
             $0.recurrenceGroupID == groupID &&
             ($0.sourceKind == nil || $0.sourceKind == "event")
@@ -1296,12 +1296,11 @@ struct EntryEditor: View {
                                 get: { date },
                                 set: { newStart in
                                     let duration = max(60, endDate.timeIntervalSince(date))
-                                    let delta = newStart.timeIntervalSince(date)
+                                    if !recurrenceEndManuallyChanged {
+                                        recurrenceEnd = applyingCalendarDelta(recurrenceEnd, from: date, to: newStart)
+                                    }
                                     date = newStart
                                     endDate = newStart.addingTimeInterval(duration)
-                                    if !recurrenceEndManuallyChanged {
-                                        recurrenceEnd = recurrenceEnd.addingTimeInterval(delta)
-                                    }
                                 }
                             ),
                             displayedComponents: [.date, .hourAndMinute]
@@ -1361,6 +1360,11 @@ struct EntryEditor: View {
                 }
             }
             .onAppear { load() }
+            .alert("Nessuna occorrenza nell'intervallo", isPresented: $showNoMatchingOccurrences) {
+                Button("OK", role: .cancel) { }
+            } message: {
+                Text("L'intervallo scelto non contiene date appartenenti a questa serie. Scegli un intervallo diverso.")
+            }
         }
         .tint(palette.gold)
     }
@@ -1439,8 +1443,8 @@ struct EntryEditor: View {
         store.applyChanges(replacing: replacements)
     }
 
-    private func saveRecurringSegment(_ selected: CalendarEntry) {
-        guard let groupID = selected.recurrenceGroupID else { return }
+    private func saveRecurringSegment(_ selected: CalendarEntry) -> Bool {
+        guard let groupID = selected.recurrenceGroupID else { return false }
         let originalGroup = store.entries.filter {
             $0.recurrenceGroupID == groupID &&
             ($0.sourceKind == nil || $0.sourceKind == "event")
@@ -1449,7 +1453,10 @@ struct EntryEditor: View {
         let targetIDs = Set(scopedEntries.map(\.id))
         let targetOriginal = originalGroup.filter { targetIDs.contains($0.id) }
             .sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
-        guard let anchor = targetOriginal.first, let oldAnchorDate = anchor.date else { return }
+        guard let anchor = targetOriginal.first, let oldAnchorDate = anchor.date else {
+            showNoMatchingOccurrences = true
+            return false
+        }
 
         // La serie importata viene congelata in Organizza prima di dividerla:
         // nessun aggiornamento successivo di Apple Calendar potrà ricreare o sovrascrivere le occorrenze.
@@ -1467,7 +1474,6 @@ struct EntryEditor: View {
 
         let oldFrequency = anchor.recurrenceFrequency ?? "Mai"
         let intervalChanged = recurrence != oldFrequency
-        let delta = date.timeIntervalSince(oldAnchorDate)
         let untilLimit = Calendar.current.date(
             byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: recurrenceEnd)
         )?.addingTimeInterval(-1) ?? recurrenceEnd
@@ -1479,7 +1485,7 @@ struct EntryEditor: View {
             newDates = makeDates(start: date, until: untilLimit, frequency: recurrence, interval: 1)
         } else {
             var shifted = targetOriginal.compactMap(\.date)
-                .map { $0.addingTimeInterval(delta) }
+                .map { applyingCalendarDelta($0, from: oldAnchorDate, to: date) }
                 .filter { $0 <= untilLimit }
             if shifted.isEmpty { shifted = [date] }
             if let last = shifted.last, last < untilLimit {
@@ -1548,6 +1554,17 @@ struct EntryEditor: View {
         let reusedTargetIDs = Set(replacements.filter { targetIDs.contains($0.id) }.map(\.id))
         let deletedTargetIDs = targetIDs.subtracting(reusedTargetIDs)
         store.applyChanges(replacing: replacements, deleting: deletedTargetIDs)
+        return true
+    }
+
+    private func applyingCalendarDelta(_ value: Date, from oldAnchor: Date, to newAnchor: Date) -> Date {
+        let delta = Calendar.current.dateComponents(
+            [.day, .hour, .minute, .second],
+            from: oldAnchor,
+            to: newAnchor
+        )
+        return Calendar.current.date(byAdding: delta, to: value)
+            ?? value.addingTimeInterval(newAnchor.timeIntervalSince(oldAnchor))
     }
 
     private func inferredInterval(for occurrences: [CalendarEntry], frequency: String) -> Int {
@@ -1603,13 +1620,14 @@ struct EntryEditor: View {
     private func save() {
         guard let categoryID else { return }
         if let entry, entry.recurrenceGroupID != nil {
+            var didSave = true
             switch editScope {
             case .single:
                 saveSingleOccurrence(entry)
             default:
-                saveRecurringSegment(entry)
+                didSave = saveRecurringSegment(entry)
             }
-            dismiss()
+            if didSave { dismiss() }
             return
         }
 
@@ -1681,8 +1699,8 @@ struct EntryDetail: View {
     @State private var showRangePicker = false
     let entry: CalendarEntry
     let category: AppCategory
-    let recurrenceRangeEnd: Date?
     let palette: Palette
+    let recurrenceRangeEnd: Date?
     let edit: (RecurrenceEditScope) -> Void
     let delete: (Bool) -> Void
 
