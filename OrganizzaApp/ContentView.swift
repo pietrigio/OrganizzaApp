@@ -1624,6 +1624,7 @@ struct EntryEditor: View {
     }
 
     private var isReminderCategory: Bool {
+        if entry?.sourceKind == "reminder" { return true }
         guard let categoryID,
               let category = store.categories.first(where: { $0.id == categoryID }) else {
             return false
