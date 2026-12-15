@@ -122,7 +122,11 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         entries.append(contentsOf: replacements)
         for entry in replacements { schedule(entry) }
     }
-    func delete(_ entry: CalendarEntry, scope: RecurrenceDeleteScope) {
+    func delete(
+        _ entry: CalendarEntry,
+        scope: RecurrenceDeleteScope,
+        excludeReminderFromFutureImports: Bool = true
+    ) {
         let targets: [CalendarEntry]
         switch scope {
         case .occurrence:
@@ -159,7 +163,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
                 excludeCalendarEvent(sourceIdentifier)
             }
         }
-        for target in targets where target.sourceKind == "reminder" {
+        for target in targets where target.sourceKind == "reminder" && excludeReminderFromFutureImports {
             if let sourceIdentifier = target.sourceIdentifier {
                 excludeReminder(sourceIdentifier)
             }
@@ -1712,7 +1716,11 @@ struct EntryEditor: View {
 
         let importedAppleEvent = entry?.sourceKind == "event"
         if let entry {
-            store.delete(entry, scope: .occurrence)
+            store.delete(
+                entry,
+                scope: .occurrence,
+                excludeReminderFromFutureImports: false
+            )
         }
 
         let groupID = recurrence == "Mai" ? nil : UUID()
