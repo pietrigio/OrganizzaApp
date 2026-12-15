@@ -1,5 +1,4 @@
 import SwiftUI
-import AppIntents
 import UserNotifications
 import EventKit
 import Contacts
@@ -34,7 +33,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
 @MainActor final class CalendarStore: ObservableObject {
     static let shared = CalendarStore()
     @Published var categories: [AppCategory] { didSet { persist() } }
-    @Published var entries: [CalendarEntry] { didSet { persist(); OrganizzaShortcuts.updateAppShortcutParameters() } }
+    @Published var entries: [CalendarEntry] { didSet { persist() } }
     private let categoryKey = "organizza.categories"
     private let entryKey = "organizza.entries"
     private let excludedCalendarEventKey = "organizza.excludedCalendarEventIDs"
@@ -132,6 +131,7 @@ struct ContentView: View {
     @State private var showExpired = false
     @State private var showSearch = false
     @State private var importingAppleData = false
+    @State private var importAgain = false
     @State private var hasStartedInitialAppleSync = false
     @State private var showImportReview = false
     @Environment(\.scenePhase) private var scenePhase
@@ -587,9 +587,18 @@ struct ContentView: View {
         month = Calendar.current.dateInterval(of: .month, for: selectedDate)?.start ?? selectedDate
     }
     private func importAppleData() async {
-        guard !importingAppleData else { return }
+        guard !importingAppleData else {
+            importAgain = true
+            return
+        }
         importingAppleData = true
-        defer { importingAppleData = false }
+        defer {
+            importingAppleData = false
+            if importAgain {
+                importAgain = false
+                Task { await importAppleData() }
+            }
+        }
 
         let eventStore = EKEventStore()
 
@@ -639,14 +648,19 @@ struct ContentView: View {
                 let identifier = event.eventIdentifier ?? event.calendarItemIdentifier
                 let old = previous[identifier]
                 let incomingTitle = event.title?.isEmpty == false ? event.title! : "Evento senza titolo"
-                let calendarName = event.calendar.title.lowercased()
+                let sourceCalendarName = event.calendar.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                let calendarName = sourceCalendarName.lowercased()
                 let isHoliday = calendarName.contains("festività") || calendarName.contains("festivita") || calendarName.contains("holiday")
+                let matchingCategory = store.categories.first {
+                    $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .localizedCaseInsensitiveCompare(sourceCalendarName) == .orderedSame
+                }
                 let titleWasCustomized = old.map { $0.sourceTitle != nil && $0.title != $0.sourceTitle } ?? false
                 let sourceChanged = old == nil || old?.sourceTitle != incomingTitle || old?.date != event.startDate || old?.endDate != event.endDate
                 return CalendarEntry(
                     id: old?.id ?? UUID(),
                     title: incomingTitle,
-                    categoryID: isHoliday ? holidayCategory : (old?.sourceKind == "holiday" ? holidayCategory : (old?.categoryID ?? eventCategory)),
+                    categoryID: isHoliday ? holidayCategory : (old?.sourceKind == "holiday" ? holidayCategory : (old?.categoryID ?? matchingCategory?.id ?? eventCategory)),
                     date: event.startDate,
                     endDate: event.endDate,
                     notes: event.notes ?? old?.notes ?? "",
@@ -656,7 +670,7 @@ struct ContentView: View {
                     sourceIdentifier: identifier,
                     sourceKind: isHoliday ? "holiday" : "event",
                     recurrenceGroupID: seriesGroupIDs[event.calendarItemIdentifier],
-                    needsReview: isHoliday ? false : (sourceChanged ? true : (old?.needsReview ?? false)),
+                    needsReview: (isHoliday || matchingCategory != nil) ? false : (sourceChanged ? true : (old?.needsReview ?? false)),
                     sourceTitle: incomingTitle,
                     sourceSeriesIdentifier: seriesGroupIDs[event.calendarItemIdentifier] == nil ? nil : event.calendarItemIdentifier
                 )
