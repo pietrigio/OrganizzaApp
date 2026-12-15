@@ -153,6 +153,9 @@ struct ContentView: View {
                     Task { await importAppleData() }
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in
+                Task { await importAppleData() }
+            }
             .onChange(of: selectedDate) { _, newValue in
                 month = Calendar.current.dateInterval(of: .month, for: newValue)?.start ?? newValue
             }
@@ -353,7 +356,11 @@ struct ContentView: View {
     }
 
     private var totalView: some View {
-        let items = visible.sorted {
+        let now = Date()
+        let items = visible.filter { entry in
+            guard let start = entry.date else { return true }
+            return (entry.endDate ?? start) >= now
+        }.sorted {
             switch ($0.date, $1.date) {
             case let (left?, right?): return left < right
             case (_?, nil): return true
@@ -590,6 +597,7 @@ struct ContentView: View {
         // categories and review state across synchronizations.
         do {
             try await eventStore.requestFullAccessToEvents()
+            eventStore.refreshSourcesIfNecessary()
             let now = Date()
             // Mantiene visibili anche gli eventi storici nella vista Totale e in Scaduti.
             let startDate = Calendar.current.date(byAdding: .year, value: -10, to: now) ?? now
