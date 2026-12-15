@@ -28,7 +28,7 @@ struct CalendarEntryEntity: AppEntity, Hashable {
     var date: Date?
 
     @Property(title: "Categoria")
-    var tagFilter: String
+    var categoryName: String
 
     static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "impegno")
     static var defaultQuery = CalendarEntryEntityQuery()
@@ -298,19 +298,19 @@ struct FindCalendarEntriesIntent: AppIntent {
     var searchTerm: String?
 
     @Parameter(title: "Categoria", description: "Per esempio Viaggi, Università o Lavoro")
-    var categoryName: String?
+    var tagFilter: String?
 
     static var parameterSummary: some ParameterSummary {
         Summary("Cerca gli impegni") {
             \.$day
             \.$searchTerm
-            \.$categoryName
+            \.$tagFilter
         }
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let query = searchTerm?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let categoryQuery = categoryName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let categoryQuery = tagFilter?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let targetDay = day ?? (query.isEmpty && categoryQuery.isEmpty ? Date() : nil)
 
         let message = await MainActor.run { () -> String in
