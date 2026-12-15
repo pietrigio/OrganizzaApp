@@ -438,32 +438,43 @@ struct ContentView: View {
     }
 
     private var weekView: some View {
-        let start = Calendar.current.dateInterval(of: .weekOfYear, for: selectedDate)?.start ?? selectedDate
-        return VStack(spacing: 7) { ForEach(0..<7, id: \.self) { n in
-            if let date = Calendar.current.date(byAdding: .day, value: n, to: start) {
-                Button { selectedDate = date; mode = "Giorno" } label: {
-                    HStack(alignment: .top) {
-                        VStack { Text(date.formatted(.dateTime.weekday(.abbreviated))); Text(date.formatted(.dateTime.day())) }.frame(width: 48).foregroundStyle(Calendar.current.isDate(date, inSameDayAs: selectedDate) ? p.gold : p.primary)
-                        VStack(alignment: .leading, spacing: 4) { ForEach(entries(on: date)) { e in EventChip(entry: e, category: store.category(e), p: p).onTapGesture { if !e.isReadOnly { detail = e } } }; if entries(on: date).isEmpty { Text("Nessun evento").font(.caption).foregroundStyle(p.secondary) } }
-                        Spacer(minLength: 0)
-                    }.padding(9).background(p.card, in: RoundedRectangle(cornerRadius: 12))
-                }.buttonStyle(.plain)
-            }
-        } }
+        let calendar = Calendar.current
+        let start = calendar.dateInterval(of: .weekOfYear, for: selectedDate)?.start ?? selectedDate
+        let dates = (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
+        return HourlyCalendarGrid(
+            dates: dates,
+            entries: visible.filter { $0.date != nil },
+            categories: store.categories,
+            palette: p,
+            isWeekly: true,
+            onEntry: { detail = $0 },
+            onSelectDate: { selectedDate = $0; mode = "Giorno" }
+        )
     }
 
     private var dayView: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack { Button { selectedDate = Calendar.current.date(byAdding: .day, value: -1, to: selectedDate) ?? selectedDate } label: { Image(systemName: "chevron.left") }; Spacer(); Text(selectedDate.formatted(date: .complete, time: .omitted)).font(.headline); Spacer(); Button { selectedDate = Calendar.current.date(byAdding: .day, value: 1, to: selectedDate) ?? selectedDate } label: { Image(systemName: "chevron.right") } }
-            ForEach(entries(on: selectedDate)) { e in
-                if e.isReadOnly {
-                    EntryRow(entry: e, category: store.category(e), p: p)
-                } else {
-                    Button { detail = e } label: { EntryRow(entry: e, category: store.category(e), p: p) }.buttonStyle(.plain)
-                }
+        VStack(spacing: 9) {
+            HStack {
+                Button {
+                    selectedDate = Calendar.current.date(byAdding: .day, value: -1, to: selectedDate) ?? selectedDate
+                } label: { Image(systemName: "chevron.left") }
+                Spacer()
+                Text(selectedDate.formatted(date: .complete, time: .omitted)).font(.headline)
+                Spacer()
+                Button {
+                    selectedDate = Calendar.current.date(byAdding: .day, value: 1, to: selectedDate) ?? selectedDate
+                } label: { Image(systemName: "chevron.right") }
             }
-            if entries(on: selectedDate).isEmpty { Text("Nessun impegno per questa giornata.").foregroundStyle(p.secondary).padding() }
-        }.padding(12).background(p.card, in: RoundedRectangle(cornerRadius: 18))
+            HourlyCalendarGrid(
+                dates: [selectedDate],
+                entries: visible.filter { $0.date != nil },
+                categories: store.categories,
+                palette: p,
+                isWeekly: false,
+                onEntry: { detail = $0 },
+                onSelectDate: { selectedDate = $0 }
+            )
+        }
     }
 
     private var totalView: some View {
@@ -1070,6 +1081,290 @@ struct ContentView: View {
         month = Calendar.current.dateInterval(of: .month, for: Date())?.start ?? Date()
         mode = "Mese"
         selectedCategories.removeAll()
+    }
+}
+
+private struct RawTimeGridItem: Identifiable {
+    let entry: CalendarEntry
+    let startMinute: Double
+    let endMinute: Double
+    let overlapEndMinute: Double
+    let isPoint: Bool
+    var id: UUID { entry.id }
+}
+
+private struct TimeGridSegment: Identifiable {
+    let entry: CalendarEntry
+    let startMinute: Double
+    let endMinute: Double
+    let isPoint: Bool
+    let laneIndex: Int
+    let laneCount: Int
+    var id: String { "\(entry.id.uuidString)-\(Int(startMinute.rounded()))" }
+}
+
+private struct HourlyCalendarGrid: View {
+    let dates: [Date]
+    let entries: [CalendarEntry]
+    let categories: [AppCategory]
+    let palette: Palette
+    let isWeekly: Bool
+    let onEntry: (CalendarEntry) -> Void
+    let onSelectDate: (Date) -> Void
+
+    private let hourHeight: CGFloat = 50
+    private let gutterWidth: CGFloat = 43
+    private let headerHeight: CGFloat = 48
+    private let weekColumnWidth: CGFloat = 112
+
+    private var timelineHeight: CGFloat { hourHeight * 24 }
+    private var gridHeight: CGFloat { headerHeight + timelineHeight }
+    private var hourLabelInterval: Int { isWeekly ? 3 : 1 }
+
+    var body: some View {
+        Group {
+            if isWeekly {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    gridContent(columnWidth: weekColumnWidth)
+                        .frame(
+                            width: gutterWidth + weekColumnWidth * CGFloat(dates.count),
+                            height: gridHeight,
+                            alignment: .leading
+                        )
+                }
+            } else {
+                GeometryReader { proxy in
+                    gridContent(columnWidth: max(180, proxy.size.width - gutterWidth))
+                        .frame(width: proxy.size.width, height: gridHeight, alignment: .leading)
+                }
+            }
+        }
+        .frame(height: gridHeight)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(palette.border, lineWidth: 0.8))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func gridContent(columnWidth: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Color.clear.frame(width: gutterWidth, height: headerHeight)
+                ForEach(dates, id: \.self) { date in
+                    Button { onSelectDate(date) } label: {
+                        VStack(spacing: 2) {
+                            Text(date.formatted(.dateTime.weekday(.abbreviated)).uppercased())
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Calendar.current.isDateInToday(date) ? palette.gold : palette.secondary)
+                            Text(date.formatted(.dateTime.day()))
+                                .font(.system(size: 17, weight: .semibold, design: .rounded))
+                                .foregroundStyle(Calendar.current.isDate(date, inSameDayAs: dates.first ?? date) && !isWeekly ? palette.gold : palette.primary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Calendar.current.isDateInToday(date) ? palette.gold.opacity(0.10) : .clear)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(width: columnWidth, height: headerHeight)
+                    .overlay(alignment: .trailing) {
+                        Rectangle().fill(palette.border).frame(width: 0.7)
+                    }
+                }
+            }
+            HStack(alignment: .top, spacing: 0) {
+                hourLabels
+                ForEach(dates, id: \.self) { date in
+                    dayColumn(for: date, width: columnWidth)
+                }
+            }
+            .frame(height: timelineHeight)
+        }
+        .frame(height: gridHeight, alignment: .top)
+    }
+
+    private var hourLabels: some View {
+        VStack(spacing: 0) {
+            ForEach(0..<24, id: \.self) { hour in
+                ZStack(alignment: .topTrailing) {
+                    if hour.isMultiple(of: hourLabelInterval) {
+                        Text(String(format: "%02d:00", hour))
+                            .font(.system(size: 9, weight: .medium, design: .rounded))
+                            .foregroundStyle(palette.secondary)
+                            .padding(.trailing, 5)
+                            .padding(.top, 1)
+                    }
+                }
+                .frame(width: gutterWidth, height: hourHeight, alignment: .topTrailing)
+            }
+        }
+        .frame(width: gutterWidth, height: timelineHeight, alignment: .top)
+    }
+
+    private func dayColumn(for date: Date, width: CGFloat) -> some View {
+        let segments = makeSegments(for: date)
+        return ZStack(alignment: .topLeading) {
+            VStack(spacing: 0) {
+                ForEach(0..<24, id: \.self) { hour in
+                    Rectangle()
+                        .fill(palette.border.opacity(hour.isMultiple(of: 3) ? 0.95 : 0.48))
+                        .frame(height: hour.isMultiple(of: 3) ? 0.9 : 0.55)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: hourHeight, alignment: .top)
+                }
+                Rectangle().fill(palette.border).frame(height: 0.8)
+            }
+
+            ForEach(segments) { segment in
+                eventCard(segment)
+                    .frame(
+                        width: max(20, width / CGFloat(segment.laneCount) - 4),
+                        height: eventHeight(for: segment),
+                        alignment: .topLeading
+                    )
+                    .offset(
+                        x: CGFloat(segment.laneIndex) * width / CGFloat(segment.laneCount) + 2,
+                        y: CGFloat(segment.startMinute / 60) * hourHeight
+                    )
+                    .zIndex(Double(segment.laneIndex + 1))
+            }
+        }
+        .frame(width: width, height: timelineHeight, alignment: .topLeading)
+        .overlay(alignment: .trailing) {
+            Rectangle().fill(palette.border).frame(width: 0.7)
+        }
+        .clipped()
+    }
+
+    private func makeSegments(for date: Date) -> [TimeGridSegment] {
+        let calendar = Calendar.current
+        let dayStart = calendar.startOfDay(for: date)
+        guard let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) else { return [] }
+
+        var raw: [RawTimeGridItem] = []
+        for entry in entries {
+            guard let start = entry.date else { continue }
+            let savedEnd = entry.endDate ?? start
+            let categoryName = categories.first(where: { $0.id == entry.categoryID })?.name ?? ""
+            let categoryIsReminder = categoryName.localizedCaseInsensitiveCompare("Promemoria") == .orderedSame
+            let isPoint = entry.sourceKind == "reminder" || categoryIsReminder || savedEnd <= start
+
+            if isPoint {
+                guard start >= dayStart && start < dayEnd else { continue }
+                let minute = max(0, min(1439.0, start.timeIntervalSince(dayStart) / 60))
+                raw.append(RawTimeGridItem(
+                    entry: entry,
+                    startMinute: minute,
+                    endMinute: minute,
+                    overlapEndMinute: min(1440, minute + 45),
+                    isPoint: true
+                ))
+            } else {
+                guard start < dayEnd && savedEnd > dayStart else { continue }
+                let clippedStart = max(start, dayStart)
+                let clippedEnd = min(savedEnd, dayEnd)
+                let startMinute = max(0, min(1439.0, clippedStart.timeIntervalSince(dayStart) / 60))
+                let endMinute = max(startMinute, min(1440.0, clippedEnd.timeIntervalSince(dayStart) / 60))
+                raw.append(RawTimeGridItem(
+                    entry: entry,
+                    startMinute: startMinute,
+                    endMinute: endMinute,
+                    overlapEndMinute: max(startMinute + 15, endMinute),
+                    isPoint: false
+                ))
+            }
+        }
+
+        let sorted = raw.sorted {
+            if $0.startMinute == $1.startMinute { return $0.endMinute > $1.endMinute }
+            return $0.startMinute < $1.startMinute
+        }
+        var groups: [[RawTimeGridItem]] = []
+        var currentGroup: [RawTimeGridItem] = []
+        var currentGroupEnd = -1.0
+
+        for item in sorted {
+            if currentGroup.isEmpty || item.startMinute >= currentGroupEnd {
+                if !currentGroup.isEmpty { groups.append(currentGroup) }
+                currentGroup = [item]
+                currentGroupEnd = item.overlapEndMinute
+            } else {
+                currentGroup.append(item)
+                currentGroupEnd = max(currentGroupEnd, item.overlapEndMinute)
+            }
+        }
+        if !currentGroup.isEmpty { groups.append(currentGroup) }
+
+        var result: [TimeGridSegment] = []
+        for group in groups {
+            var laneEnds: [Double] = []
+            var assignments: [(RawTimeGridItem, Int)] = []
+            for item in group {
+                if let lane = laneEnds.firstIndex(where: { $0 <= item.startMinute }) {
+                    laneEnds[lane] = item.overlapEndMinute
+                    assignments.append((item, lane))
+                } else {
+                    let lane = laneEnds.count
+                    laneEnds.append(item.overlapEndMinute)
+                    assignments.append((item, lane))
+                }
+            }
+
+            let laneCount = max(1, laneEnds.count)
+            for (item, lane) in assignments {
+                result.append(TimeGridSegment(
+                    entry: item.entry,
+                    startMinute: item.startMinute,
+                    endMinute: item.endMinute,
+                    isPoint: item.isPoint,
+                    laneIndex: lane,
+                    laneCount: laneCount
+                ))
+            }
+        }
+        return result
+    }
+
+    private func eventHeight(for segment: TimeGridSegment) -> CGFloat {
+        if segment.isPoint { return 36 }
+        return max(16, CGFloat((segment.endMinute - segment.startMinute) / 60) * hourHeight)
+    }
+
+    private func eventCard(_ segment: TimeGridSegment) -> some View {
+        let category = categories.first(where: { $0.id == segment.entry.categoryID })
+        let color = Color(hex: category?.hex ?? "8B929B")
+        let height = eventHeight(for: segment)
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(segment.entry.title)
+                .font(.system(size: isWeekly ? 10 : 12, weight: .semibold))
+                .foregroundStyle(palette.primary)
+                .lineLimit(height >= 46 ? 2 : 1)
+                .fixedSize(horizontal: false, vertical: false)
+            if height >= 38 {
+                Text(segmentTimeText(segment))
+                    .font(.system(size: isWeekly ? 8 : 10, weight: .medium, design: .rounded))
+                    .foregroundStyle(palette.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(color.opacity(palette.dark ? 0.38 : 0.20), in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(color.opacity(0.75), lineWidth: 0.8))
+        .opacity(segment.entry.completed ? 0.58 : 1)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if !segment.entry.isReadOnly { onEntry(segment.entry) }
+        }
+    }
+
+    private func segmentTimeText(_ segment: TimeGridSegment) -> String {
+        if segment.isPoint { return formattedTime(segment.startMinute) }
+        return "\(formattedTime(segment.startMinute))–\(formattedTime(segment.endMinute))"
+    }
+
+    private func formattedTime(_ minute: Double) -> String {
+        let value = Int(minute.rounded())
+        return String(format: "%02d:%02d", value / 60, value % 60)
     }
 }
 
