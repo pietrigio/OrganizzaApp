@@ -37,11 +37,14 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     private let categoryKey = "organizza.categories"
     private let entryKey = "organizza.entries"
     private let excludedCalendarEventKey = "organizza.excludedCalendarEventIDs"
+    private let excludedCalendarSeriesKey = "organizza.excludedCalendarSeriesIDs"
     private var excludedCalendarEventIDs: Set<String>
+    private var excludedCalendarSeriesIDs: Set<String>
 
     init() {
         let d = UserDefaults.standard
         excludedCalendarEventIDs = Set(d.stringArray(forKey: excludedCalendarEventKey) ?? [])
+        excludedCalendarSeriesIDs = Set(d.stringArray(forKey: excludedCalendarSeriesKey) ?? [])
         if let data = d.data(forKey: categoryKey), let value = try? JSONDecoder().decode([AppCategory].self, from: data) {
             categories = value
         } else {
@@ -65,6 +68,13 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         excludedCalendarEventIDs.insert(identifier)
         UserDefaults.standard.set(Array(excludedCalendarEventIDs), forKey: excludedCalendarEventKey)
     }
+    func isCalendarSeriesExcluded(_ identifier: String) -> Bool {
+        excludedCalendarSeriesIDs.contains(identifier)
+    }
+    func excludeCalendarSeries(_ identifier: String) {
+        excludedCalendarSeriesIDs.insert(identifier)
+        UserDefaults.standard.set(Array(excludedCalendarSeriesIDs), forKey: excludedCalendarSeriesKey)
+    }
     func persist() {
         if let data = try? JSONEncoder().encode(categories) { UserDefaults.standard.set(data, forKey: categoryKey) }
         if let data = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(data, forKey: entryKey) }
@@ -86,6 +96,11 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
             targets = entries.filter {
                 $0.recurrenceGroupID == groupID &&
                 ($0.sourceKind == nil || $0.sourceKind == "event")
+            }
+            // Escludi l’intera serie dalla futura importazione, non soltanto
+            // le occorrenze già presenti nell’intervallo EventKit corrente.
+            for seriesID in Set(targets.compactMap(\.sourceSeriesIdentifier)) {
+                excludeCalendarSeries(seriesID)
             }
         } else {
             targets = [entry]
@@ -622,12 +637,18 @@ struct ContentView: View {
             let startDate = Calendar.current.date(byAdding: .day, value: -90, to: now) ?? now
             let endDate = Calendar.current.date(byAdding: .year, value: 2, to: now) ?? now
             let predicate = eventStore.predicateForEvents(withStart: startDate, end: endDate, calendars: nil)
+            func seriesKey(for event: EKEvent) -> String {
+                let externalID = event.calendarItemExternalIdentifier ?? ""
+                let stableID = externalID.isEmpty ? event.calendarItemIdentifier : externalID
+                return "\(event.calendar.calendarIdentifier)::\(stableID)"
+            }
             let events = eventStore.events(matching: predicate).filter { event in
                 let calendarName = event.calendar.title.lowercased()
                 let identifier = event.eventIdentifier ?? event.calendarItemIdentifier
                 return !calendarName.contains("compleann") &&
                     !calendarName.contains("birthday") &&
-                    !store.isCalendarEventExcluded(identifier)
+                    !store.isCalendarEventExcluded(identifier) &&
+                    !store.isCalendarSeriesExcluded(seriesKey(for: event))
             }
             let eventCategory = store.ensureDefaultCategory()
             let holidayCategory = ensureCategory("Festività", in: &store.categories, color: "78909C")
@@ -635,15 +656,7 @@ struct ContentView: View {
                 $0.sourceKind == "event" || $0.sourceKind == "holiday"
             }
 
-            // L'external identifier identifica la serie; l' occurrenceDate identifica
-            // la singola data. Così ogni domenica conserva un ID locale distinto.
-            func seriesKey(for event: EKEvent) -> String {
-                let externalID = event.calendarItemExternalIdentifier ?? ""
-                let stableID = externalID.isEmpty ? event.calendarItemIdentifier : externalID
-                return "\(event.calendar.calendarIdentifier)::\(stableID)"
-            }
-
-            func occurrenceIdentifier(for event: EKEvent) -> String {
+             func occurrenceIdentifier(for event: EKEvent) -> String {
                 let originalOccurrence = event.occurrenceDate ?? event.startDate ?? .distantPast
                 let timestamp = Int64(originalOccurrence.timeIntervalSince1970.rounded())
                 return "\(seriesKey(for: event))::occurrence::\(timestamp)"
@@ -715,13 +728,19 @@ struct ContentView: View {
                 // Gli eventi già importati non vengono mai cancellati o sovrascritti:
                 // modifiche e cancellazioni in Apple Calendar non modificano Organizza.
                 if let old = previousEntry(for: event) {
+                    // Un evento già acquisito è di proprietà di Organizza: Apple
+                    // non può aggiornarne titolo, data, orario, note o ripetizione.
+                    // Qui si esegue soltanto la migrazione degli identificativi e
+                    // il collegamento iniziale delle vecchie serie importate.
                     var repaired = old
                     repaired.sourceIdentifier = identifier
-                    if let groupID {
+                    if old.recurrenceGroupID == nil, let groupID {
                         repaired.recurrenceGroupID = groupID
                         repaired.sourceSeriesIdentifier = seriesIdentifier
-                        repaired.recurrenceFrequency = recurrenceFrequency ?? repaired.recurrenceFrequency
-                        repaired.recurrenceEnd = recurrenceEnd ?? repaired.recurrenceEnd
+                        repaired.recurrenceFrequency = recurrenceFrequency
+                        repaired.recurrenceEnd = recurrenceEnd
+                    } else if old.recurrenceGroupID != nil && old.sourceSeriesIdentifier == nil {
+                        repaired.sourceSeriesIdentifier = seriesIdentifier
                     }
                     if repaired != old { repairedOccurrences.append(repaired) }
                     continue
