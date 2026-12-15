@@ -165,9 +165,12 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     private var p: Palette { Palette(dark: scheme == .dark) }
     private var visible: [CalendarEntry] {
-        selectedCategories.isEmpty
-            ? store.entries
-            : store.entries.filter { selectedCategories.contains($0.categoryID) || $0.needsReview == true }
+        // Gli eventi Apple restano fuori dal calendario finché non vengono
+        // classificati oppure esplicitamente archiviati dalla schermata di revisione.
+        let organizedEntries = store.entries.filter { $0.needsReview != true }
+        return selectedCategories.isEmpty
+            ? organizedEntries
+            : organizedEntries.filter { selectedCategories.contains($0.categoryID) }
     }
 
     var body: some View {
@@ -1118,8 +1121,6 @@ struct ImportReviewView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: CalendarStore
     let palette: Palette
-    @State private var draftCategories: [UUID: UUID] = [:]
-
     private var pending: [CalendarEntry] {
         let allPending = store.entries.filter { $0.needsReview == true }.sorted {
             ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture)
@@ -1132,8 +1133,7 @@ struct ImportReviewView: View {
         }
     }
 
-    private func saveCategory(for item: CalendarEntry) {
-        let selectedCategory = draftCategories[item.id] ?? item.categoryID
+    private func updateReviewState(for item: CalendarEntry, categoryID: UUID? = nil) {
         let targets: [CalendarEntry]
         if let groupID = item.recurrenceGroupID, item.sourceKind == "event" {
             targets = store.entries.filter { $0.recurrenceGroupID == groupID && $0.sourceKind == "event" }
@@ -1141,7 +1141,7 @@ struct ImportReviewView: View {
             targets = [item]
         }
         for var target in targets {
-            target.categoryID = selectedCategory
+            if let categoryID { target.categoryID = categoryID }
             target.needsReview = false
             store.update(target)
         }
@@ -1163,15 +1163,17 @@ struct ImportReviewView: View {
                                     Text("Senza scadenza").font(.caption).foregroundStyle(.secondary)
                                 }
                                 Picker("Categoria", selection: Binding(
-                                    get: { draftCategories[item.id] ?? item.categoryID },
-                                    set: { draftCategories[item.id] = $0 }
+                                    get: { item.categoryID },
+                                    set: { newCategory in
+                                        updateReviewState(for: item, categoryID: newCategory)
+                                    }
                                 )) {
                                     ForEach(store.categories) { category in
                                         Text(category.name).tag(category.id)
                                     }
                                 }
-                                Button("Salva categoria") {
-                                    saveCategory(for: item)
+                                Button("Conferma e archivia") {
+                                    updateReviewState(for: item)
                                 }
                                 .font(.subheadline.bold())
                             }
@@ -1184,7 +1186,14 @@ struct ImportReviewView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Chiudi") { dismiss() }
+                    Button("Fine") {
+                        // Chiudere la revisione equivale a saltarla:
+                        // gli eventi rimasti in sospeso vengono mostrati nel calendario.
+                        for item in pending {
+                            updateReviewState(for: item)
+                        }
+                        dismiss()
+                    }
                 }
             }
         }
