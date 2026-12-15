@@ -28,7 +28,7 @@ struct CalendarEntryEntity: AppEntity, Hashable {
     var date: Date?
 
     @Property(title: "Categoria")
-    var categoryName: String
+    var tagFilter: String
 
     static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "impegno")
     static var defaultQuery = CalendarEntryEntityQuery()
