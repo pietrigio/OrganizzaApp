@@ -441,13 +441,12 @@ struct ContentView: View {
         let calendar = Calendar.current
         let start = calendar.dateInterval(of: .weekOfYear, for: selectedDate)?.start ?? selectedDate
         let dates = (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
-        return HourlyCalendarGrid(
+        return WeeklyHorizontalCalendarGrid(
             dates: dates,
             entries: visible.filter { $0.date != nil },
             categories: store.categories,
             selectedDate: selectedDate,
             palette: p,
-            isWeekly: true,
             onEntry: { detail = $0 },
             onSelectDate: { selectedDate = $0; mode = "Giorno" }
         )
@@ -1086,6 +1085,304 @@ struct ContentView: View {
     }
 }
 
+private struct RawWeeklyTimelineItem: Identifiable {
+    let entry: CalendarEntry
+    let startMinute: Double
+    let endMinute: Double
+    let overlapEndMinute: Double
+    let isPoint: Bool
+    var id: UUID { entry.id }
+}
+
+private struct WeeklyTimelineSegment: Identifiable {
+    let entry: CalendarEntry
+    let startMinute: Double
+    let endMinute: Double
+    let isPoint: Bool
+    let lane: Int
+    var id: UUID { entry.id }
+}
+
+private struct WeeklyTimelineDay: Identifiable {
+    let date: Date
+    let segments: [WeeklyTimelineSegment]
+    let laneCount: Int
+    let rowHeight: CGFloat
+    var id: Date { date }
+}
+
+private struct WeeklyHorizontalCalendarGrid: View {
+    let dates: [Date]
+    let entries: [CalendarEntry]
+    let categories: [AppCategory]
+    let selectedDate: Date
+    let palette: Palette
+    let onEntry: (CalendarEntry) -> Void
+    let onSelectDate: (Date) -> Void
+
+    private let hourWidth: CGFloat = 30
+    private let dateColumnWidth: CGFloat = 52
+    private let headerHeight: CGFloat = 38
+    private let eventHeight: CGFloat = 22
+    private let laneSpacing: CGFloat = 4
+
+    private var timelineWidth: CGFloat { hourWidth * 24 }
+    private var dayLayouts: [WeeklyTimelineDay] {
+        dates.map { makeDayLayout(for: $0) }
+    }
+    private var totalHeight: CGFloat {
+        headerHeight + dayLayouts.reduce(0) { $0 + $1.rowHeight }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            dayLabels
+            ScrollView(.horizontal, showsIndicators: true) {
+                VStack(spacing: 0) {
+                    timeRuler
+                    ForEach(dayLayouts) { day in
+                        dayTrack(day)
+                    }
+                }
+                .frame(width: timelineWidth, alignment: .leading)
+            }
+        }
+        .frame(height: totalHeight)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(palette.border, lineWidth: 0.8))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var dayLabels: some View {
+        VStack(spacing: 0) {
+            Text("GIORNO")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(palette.secondary)
+                .frame(width: dateColumnWidth, height: headerHeight)
+            ForEach(dayLayouts) { day in
+                Button { onSelectDate(day.date) } label: {
+                    VStack(spacing: 3) {
+                        Text(day.date.formatted(.dateTime.weekday(.abbreviated)).uppercased())
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Calendar.current.isDate(day.date, inSameDayAs: selectedDate) ? palette.gold : palette.secondary)
+                        Text(day.date.formatted(.dateTime.day()))
+                            .font(.system(size: 16, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Calendar.current.isDate(day.date, inSameDayAs: selectedDate) ? palette.gold : palette.primary)
+                    }
+                    .frame(width: dateColumnWidth, height: day.rowHeight)
+                    .background(Calendar.current.isDateInToday(day.date) ? palette.gold.opacity(0.10) : .clear)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(palette.border).frame(height: 0.7)
+                }
+            }
+        }
+        .frame(width: dateColumnWidth, height: totalHeight)
+        .overlay(alignment: .trailing) {
+            Rectangle().fill(palette.border).frame(width: 0.8)
+        }
+    }
+
+    private var timeRuler: some View {
+        ZStack(alignment: .topLeading) {
+            HStack(spacing: 0) {
+                ForEach(0..<24, id: \.self) { hour in
+                    Rectangle()
+                        .fill(palette.border.opacity(hour.isMultiple(of: 3) ? 0.9 : 0.45))
+                        .frame(width: hourWidth, height: headerHeight)
+                }
+            }
+            ForEach(0..<8, id: \.self) { section in
+                Text(String(format: "%02d:00", section * 3))
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .foregroundStyle(palette.secondary)
+                    .offset(x: CGFloat(section * 3) * hourWidth + 3, y: 3)
+            }
+        }
+        .frame(width: timelineWidth, height: headerHeight)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.border).frame(height: 0.9)
+        }
+    }
+
+    private func dayTrack(_ day: WeeklyTimelineDay) -> some View {
+        ZStack(alignment: .topLeading) {
+            HStack(spacing: 0) {
+                ForEach(0..<24, id: \.self) { hour in
+                    Rectangle()
+                        .fill(palette.border.opacity(hour.isMultiple(of: 3) ? 0.65 : 0.30))
+                        .frame(width: hourWidth, height: day.rowHeight)
+                }
+            }
+
+            ForEach(day.segments) { segment in
+                timelineCard(segment)
+                    .frame(width: segmentWidth(segment), height: eventHeight)
+                    .offset(
+                        x: segmentX(segment),
+                        y: 5 + CGFloat(segment.lane) * (eventHeight + laneSpacing)
+                    )
+            }
+        }
+        .frame(width: timelineWidth, height: day.rowHeight, alignment: .topLeading)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.border).frame(height: 0.7)
+        }
+        .clipped()
+    }
+
+    private func makeDayLayout(for date: Date) -> WeeklyTimelineDay {
+        let calendar = Calendar.current
+        let dayStart = calendar.startOfDay(for: date)
+        guard let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) else {
+            return WeeklyTimelineDay(date: date, segments: [], laneCount: 1, rowHeight: 52)
+        }
+
+        var raw: [RawWeeklyTimelineItem] = []
+        for entry in entries {
+            guard let start = entry.date else { continue }
+            let savedEnd = entry.endDate ?? start
+            let categoryName = categories.first(where: { $0.id == entry.categoryID })?.name ?? ""
+            let categoryIsReminder = categoryName.localizedCaseInsensitiveCompare("Promemoria") == .orderedSame
+            let isPoint = entry.sourceKind == "reminder" || categoryIsReminder || savedEnd <= start
+
+            if isPoint {
+                guard start >= dayStart && start < dayEnd else { continue }
+                let minute = max(0, min(1439.0, start.timeIntervalSince(dayStart) / 60))
+                raw.append(RawWeeklyTimelineItem(
+                    entry: entry,
+                    startMinute: minute,
+                    endMinute: minute,
+                    overlapEndMinute: min(1440, minute + 120),
+                    isPoint: true
+                ))
+            } else {
+                guard start < dayEnd && savedEnd > dayStart else { continue }
+                let clippedStart = max(start, dayStart)
+                let clippedEnd = min(savedEnd, dayEnd)
+                let startMinute = max(0, min(1440.0, clippedStart.timeIntervalSince(dayStart) / 60))
+                let endMinute = max(startMinute, min(1440.0, clippedEnd.timeIntervalSince(dayStart) / 60))
+                raw.append(RawWeeklyTimelineItem(
+                    entry: entry,
+                    startMinute: startMinute,
+                    endMinute: endMinute,
+                    overlapEndMinute: max(startMinute + 3, endMinute),
+                    isPoint: false
+                ))
+            }
+        }
+
+        let sorted = raw.sorted {
+            if $0.startMinute == $1.startMinute { return $0.endMinute > $1.endMinute }
+            return $0.startMinute < $1.startMinute
+        }
+        var groups: [[RawWeeklyTimelineItem]] = []
+        var currentGroup: [RawWeeklyTimelineItem] = []
+        var groupEnd = -1.0
+
+        for item in sorted {
+            if currentGroup.isEmpty || item.startMinute >= groupEnd {
+                if !currentGroup.isEmpty { groups.append(currentGroup) }
+                currentGroup = [item]
+                groupEnd = item.overlapEndMinute
+            } else {
+                currentGroup.append(item)
+                groupEnd = max(groupEnd, item.overlapEndMinute)
+            }
+        }
+        if !currentGroup.isEmpty { groups.append(currentGroup) }
+
+        var segments: [WeeklyTimelineSegment] = []
+        var maximumLaneCount = 1
+
+        for group in groups {
+            var laneEnds: [Double] = []
+            var assignments: [(RawWeeklyTimelineItem, Int)] = []
+            for item in group {
+                if let lane = laneEnds.firstIndex(where: { $0 <= item.startMinute }) {
+                    laneEnds[lane] = item.overlapEndMinute
+                    assignments.append((item, lane))
+                } else {
+                    let lane = laneEnds.count
+                    laneEnds.append(item.overlapEndMinute)
+                    assignments.append((item, lane))
+                }
+            }
+            maximumLaneCount = max(maximumLaneCount, laneEnds.count)
+            for (item, lane) in assignments {
+                segments.append(WeeklyTimelineSegment(
+                    entry: item.entry,
+                    startMinute: item.startMinute,
+                    endMinute: item.endMinute,
+                    isPoint: item.isPoint,
+                    lane: lane
+                ))
+            }
+        }
+
+        let rowHeight = max(
+            52,
+            10 + CGFloat(maximumLaneCount) * eventHeight +
+                CGFloat(maximumLaneCount - 1) * laneSpacing + 8
+        )
+        return WeeklyTimelineDay(
+            date: date,
+            segments: segments,
+            laneCount: maximumLaneCount,
+            rowHeight: rowHeight
+        )
+    }
+
+    private func segmentX(_ segment: WeeklyTimelineSegment) -> CGFloat {
+        let x = CGFloat(segment.startMinute / 1440) * timelineWidth
+        return segment.isPoint ? min(x, timelineWidth - segmentWidth(segment)) : x
+    }
+
+    private func segmentWidth(_ segment: WeeklyTimelineSegment) -> CGFloat {
+        if segment.isPoint { return 58 }
+        return max(4, CGFloat((segment.endMinute - segment.startMinute) / 1440) * timelineWidth)
+    }
+
+    private func timelineCard(_ segment: WeeklyTimelineSegment) -> some View {
+        let category = categories.first(where: { $0.id == segment.entry.categoryID })
+        let color = Color(hex: category?.hex ?? "8B929B")
+        let width = segmentWidth(segment)
+        return HStack(spacing: 3) {
+            Text(segment.entry.title)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(palette.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if width >= 88 && !segment.isPoint {
+                Text(segmentTimeText(segment))
+                    .font(.system(size: 8, weight: .medium, design: .rounded))
+                    .foregroundStyle(palette.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(color.opacity(palette.dark ? 0.40 : 0.22), in: RoundedRectangle(cornerRadius: 5))
+        .overlay(RoundedRectangle(cornerRadius: 5).stroke(color.opacity(0.80), lineWidth: 0.7))
+        .opacity(segment.entry.completed ? 0.58 : 1)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if !segment.entry.isReadOnly { onEntry(segment.entry) }
+        }
+    }
+
+    private func segmentTimeText(_ segment: WeeklyTimelineSegment) -> String {
+        "\(formattedTime(segment.startMinute))–\(formattedTime(segment.endMinute))"
+    }
+
+    private func formattedTime(_ minute: Double) -> String {
+        let value = Int(minute.rounded())
+        return String(format: "%02d:%02d", value / 60, value % 60)
+    }
+}
+
 private struct RawTimeGridItem: Identifiable {
     let entry: CalendarEntry
     let startMinute: Double
@@ -1115,7 +1412,7 @@ private struct HourlyCalendarGrid: View {
     let onEntry: (CalendarEntry) -> Void
     let onSelectDate: (Date) -> Void
 
-    private let hourHeight: CGFloat = 50
+    private let hourHeight: CGFloat = 26
     private let gutterWidth: CGFloat = 43
     private let headerHeight: CGFloat = 48
     private let weekColumnWidth: CGFloat = 112
