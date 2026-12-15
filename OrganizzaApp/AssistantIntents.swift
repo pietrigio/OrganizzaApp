@@ -689,7 +689,7 @@ struct OrganizzaShortcuts: AppShortcutsProvider {
                 phrases: [
                     "Cerca un impegno in \(.applicationName)",
                     "Dimmi i miei impegni con \(.applicationName)",
-                    "Mostrami tutti gli eventi della categoria \(\.$categoryName) in \(.applicationName)"
+                    "Mostrami tutti gli eventi della categoria \(\.$tagFilter) in \(.applicationName)"
                 ],
                 shortTitle: "Cerca impegni",
                 systemImageName: "magnifyingglass"
