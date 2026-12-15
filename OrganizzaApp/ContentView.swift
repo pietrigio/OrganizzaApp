@@ -81,8 +81,11 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         if entireSeries,
            let groupID = entry.recurrenceGroupID,
            (entry.sourceKind == nil || isCalendarImport) {
+            // Una singola occorrenza modificata diventa locale ma resta collegata
+            // alla serie: l'eliminazione/modifica dell'intera serie la includerà.
             targets = entries.filter {
-                $0.recurrenceGroupID == groupID && $0.sourceKind == entry.sourceKind
+                $0.recurrenceGroupID == groupID &&
+                ($0.sourceKind == nil || $0.sourceKind == "event")
             }
         } else {
             targets = [entry]
@@ -1215,12 +1218,12 @@ struct EntryEditor: View {
                 completed: entry.completed,
                 sourceIdentifier: isImportedAppleOccurrence ? nil : entry.sourceIdentifier,
                 sourceKind: isImportedAppleOccurrence ? nil : entry.sourceKind,
-                recurrenceGroupID: isImportedAppleOccurrence ? nil : entry.recurrenceGroupID,
-                recurrenceFrequency: isImportedAppleOccurrence ? nil : entry.recurrenceFrequency,
-                recurrenceEnd: isImportedAppleOccurrence ? nil : entry.recurrenceEnd,
+                recurrenceGroupID: entry.recurrenceGroupID,
+                recurrenceFrequency: entry.recurrenceFrequency,
+                recurrenceEnd: entry.recurrenceEnd,
                 needsReview: false,
                 sourceTitle: isImportedAppleOccurrence ? nil : entry.sourceTitle,
-                sourceSeriesIdentifier: isImportedAppleOccurrence ? nil : entry.sourceSeriesIdentifier
+                sourceSeriesIdentifier: entry.sourceSeriesIdentifier
             )
             store.update(updated)
             dismiss()
