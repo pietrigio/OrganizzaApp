@@ -1258,11 +1258,11 @@ struct EntryEditor: View {
 
         switch editScope {
         case .single:
-            return [entry]
+            return [currentEntry]
         case .entireSeries:
             return group
         case .fromThisOccurrence:
-            let threshold = Calendar.current.startOfDay(for: entry.date ?? defaultDate)
+            let threshold = Calendar.current.startOfDay(for: currentEntry.date ?? defaultDate)
             return group.filter {
                 guard let value = $0.date else { return false }
                 return Calendar.current.startOfDay(for: value) >= threshold
