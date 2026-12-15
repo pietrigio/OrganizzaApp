@@ -1551,12 +1551,10 @@ struct EntryEditor: View {
 
         let permanentSeriesID = selected.recurrenceSeriesID ?? groupID
         let beforeGroupID: UUID? = before.isEmpty ? nil : groupID
-        let targetGroupID: UUID? = recurrence == "Mai"
-            ? nil
-            : (before.isEmpty ? groupID : UUID())
+        let targetGroupID: UUID? = before.isEmpty ? groupID : UUID()
         let afterGroupID: UUID? = after.isEmpty
             ? nil
-            : (before.isEmpty && targetGroupID == nil ? groupID : UUID())
+            : (before.isEmpty ? UUID() : UUID())
 
         var replacements: [CalendarEntry] = []
         for var item in before {
@@ -1572,7 +1570,7 @@ struct EntryEditor: View {
             replacements.append(item)
         }
 
-        let targetGroupForOccurrences = recurrence == "Mai" ? nil : targetGroupID
+        let targetGroupForOccurrences = targetGroupID
         let duration = max(60, endDate.timeIntervalSince(date))
         for (index, newStart) in newDates.enumerated() {
             var occurrence = index < targetOriginal.count
