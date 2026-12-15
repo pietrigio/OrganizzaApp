@@ -1337,7 +1337,12 @@ private struct WeeklyHorizontalCalendarGrid: View {
 
     private func segmentX(_ segment: WeeklyTimelineSegment) -> CGFloat {
         let x = CGFloat(segment.startMinute / 1440) * timelineWidth
-        return segment.isPoint ? min(x, timelineWidth - segmentWidth(segment)) : x
+        if segment.isPoint {
+            // Centra il blocco puntuale sul momento, evitando di spostarlo di ore
+            // quando si trova verso la fine della giornata.
+            return max(0, min(x - segmentWidth(segment) / 2, timelineWidth - segmentWidth(segment)))
+        }
+        return x
     }
 
     private func segmentWidth(_ segment: WeeklyTimelineSegment) -> CGFloat {
