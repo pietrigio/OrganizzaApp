@@ -29,6 +29,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     var recurrenceEnd: Date? = nil
     var needsReview: Bool? = nil
     var sourceTitle: String? = nil
+    var sourceExternalIdentifier: String? = nil
     var sourceSeriesIdentifier: String? = nil
 }
 
@@ -40,13 +41,16 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     private let entryKey = "organizza.entries"
     private let excludedCalendarEventKey = "organizza.excludedCalendarEventIDs"
     private let excludedCalendarSeriesKey = "organizza.excludedCalendarSeriesIDs"
+    private let excludedReminderKey = "organizza.excludedReminderIDs"
     private var excludedCalendarEventIDs: Set<String>
     private var excludedCalendarSeriesIDs: Set<String>
+    private var excludedReminderIDs: Set<String>
 
     init() {
         let d = UserDefaults.standard
         excludedCalendarEventIDs = Set(d.stringArray(forKey: excludedCalendarEventKey) ?? [])
         excludedCalendarSeriesIDs = Set(d.stringArray(forKey: excludedCalendarSeriesKey) ?? [])
+        excludedReminderIDs = Set(d.stringArray(forKey: excludedReminderKey) ?? [])
         if let data = d.data(forKey: categoryKey), let value = try? JSONDecoder().decode([AppCategory].self, from: data) {
             categories = value
         } else {
@@ -89,6 +93,14 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     func excludeCalendarSeries(_ identifier: String) {
         excludedCalendarSeriesIDs.insert(identifier)
         UserDefaults.standard.set(Array(excludedCalendarSeriesIDs), forKey: excludedCalendarSeriesKey)
+    }
+    func isReminderExcluded(_ identifier: String) -> Bool {
+        excludedReminderIDs.contains(identifier)
+    }
+    func excludeReminder(_ identifier: String) {
+        guard !identifier.isEmpty else { return }
+        excludedReminderIDs.insert(identifier)
+        UserDefaults.standard.set(Array(excludedReminderIDs), forKey: excludedReminderKey)
     }
     func persist() {
         if let data = try? JSONEncoder().encode(categories) { UserDefaults.standard.set(data, forKey: categoryKey) }
@@ -145,6 +157,14 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         for target in targets where target.sourceKind == "event" {
             if let sourceIdentifier = target.sourceIdentifier {
                 excludeCalendarEvent(sourceIdentifier)
+            }
+        }
+        for target in targets where target.sourceKind == "reminder" {
+            if let sourceIdentifier = target.sourceIdentifier {
+                excludeReminder(sourceIdentifier)
+            }
+            if let externalIdentifier = target.sourceExternalIdentifier {
+                excludeReminder(externalIdentifier)
             }
         }
 
@@ -883,8 +903,9 @@ struct ContentView: View {
             print("Organizza: sincronizzazione Apple Calendar non riuscita: \(error)")
         }
 
-        // Apple Reminders: preserve custom category and apply a 24-hour notification
-        // by default whenever the reminder has a due date.
+        // Apple Reminders: importa soltanto gli elementi mai acquisiti.
+        // Dopo la prima acquisizione, la copia locale non viene più aggiornata
+        // né rimossa in base alle modifiche effettuate nell'app Promemoria.
         do {
             try await eventStore.requestFullAccessToReminders()
             let reminders: [EKReminder] = await withCheckedContinuation { continuation in
@@ -894,24 +915,33 @@ struct ContentView: View {
             }
 
             let reminderCategory = ensureCategory("Promemoria", in: &store.categories, color: "E39A45")
-            let previous = Dictionary(
-                store.entries.filter { $0.sourceKind == "reminder" }.compactMap { item in
-                    item.sourceIdentifier.map { ($0, item) }
-                },
-                uniquingKeysWith: { first, _ in first }
-            )
+            var knownIdentifiers = Set<String>()
+            for item in store.entries where item.sourceKind == "reminder" {
+                if let identifier = item.sourceIdentifier { knownIdentifiers.insert(identifier) }
+                if let externalIdentifier = item.sourceExternalIdentifier { knownIdentifiers.insert(externalIdentifier) }
+            }
+            var seenIdentifiers = Set<String>()
+            var newReminders: [CalendarEntry] = []
 
-            let synchronizedReminders = reminders.map { reminder -> CalendarEntry in
-                let identifier = reminder.calendarItemIdentifier
-                let old = previous[identifier]
+            for reminder in reminders {
+                let localIdentifier = reminder.calendarItemIdentifier
+                let externalIdentifier = reminder.calendarItemExternalIdentifier ?? ""
+                let identifiers = [localIdentifier, externalIdentifier].filter { !$0.isEmpty }
+
+                guard !identifiers.isEmpty,
+                      identifiers.allSatisfy({ !store.isReminderExcluded($0) }),
+                      identifiers.allSatisfy({ !knownIdentifiers.contains($0) }),
+                      identifiers.allSatisfy({ !seenIdentifiers.contains($0) }) else {
+                    continue
+                }
+                for identifier in identifiers { seenIdentifiers.insert(identifier) }
+
                 let dueDate = reminder.dueDateComponents.flatMap { Calendar.current.date(from: $0) }
-                let rawTitle = reminder.title ?? ""
+                let rawTitle = reminder.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let incomingTitle = rawTitle.isEmpty ? "Promemoria senza titolo" : rawTitle
-                let titleWasCustomized = old.map { $0.sourceTitle != nil && $0.title != $0.sourceTitle } ?? false
-                let sourceChanged = old == nil || old?.sourceTitle != incomingTitle || old?.date != dueDate || old?.completed != reminder.isCompleted
-                return CalendarEntry(
-                    id: old?.id ?? UUID(),
-                    title: titleWasCustomized ? (old?.title ?? incomingTitle) : incomingTitle,
+
+                newReminders.append(CalendarEntry(
+                    title: incomingTitle,
                     categoryID: reminderCategory,
                     date: dueDate,
                     endDate: dueDate,
@@ -919,17 +949,18 @@ struct ContentView: View {
                     reminderEnabled: dueDate != nil,
                     reminderHours: 24,
                     completed: reminder.isCompleted,
-                    sourceIdentifier: identifier,
+                    sourceIdentifier: localIdentifier,
                     sourceKind: "reminder",
                     needsReview: false,
-                    sourceTitle: incomingTitle
-                )
+                    sourceTitle: incomingTitle,
+                    sourceExternalIdentifier: externalIdentifier.isEmpty ? nil : externalIdentifier
+                ))
             }
 
-            store.entries.removeAll { $0.sourceKind == "reminder" }
-            store.entries.append(contentsOf: synchronizedReminders)
-            for item in synchronizedReminders where item.reminderEnabled {
-                store.update(item)
+            // store.add salva la copia localmente e pianifica l'eventuale notifica.
+            // Non tocchiamo mai i promemoria già presenti in Organizza.
+            for item in newReminders {
+                store.add(item)
             }
         } catch {
             print("Organizza: sincronizzazione Promemoria non riuscita: \(error)")
@@ -1697,6 +1728,7 @@ struct EntryEditor: View {
             completed: entry?.completed ?? false,
             sourceIdentifier: importedAppleEvent ? nil : entry?.sourceIdentifier,
             sourceKind: importedAppleEvent ? nil : entry?.sourceKind,
+            sourceExternalIdentifier: importedAppleEvent ? nil : entry?.sourceExternalIdentifier,
             recurrenceGroupID: groupID,
             recurrenceSeriesID: groupID,
             recurrenceFrequency: recurrence == "Mai" ? nil : recurrence,
