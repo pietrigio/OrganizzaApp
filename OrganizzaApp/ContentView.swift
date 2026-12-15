@@ -85,6 +85,16 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         if let i = entries.firstIndex(where: { $0.id == entry.id }) { entries[i] = entry }
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [entry.id.uuidString]); schedule(entry)
     }
+    func applyChanges(replacing replacements: [CalendarEntry], deleting idsToDelete: Set<UUID> = []) {
+        let replacementIDs = Set(replacements.map(\.id))
+        let affectedIDs = replacementIDs.union(idsToDelete)
+        UNUserNotificationCenter.current().removePendingNotificationRequests(
+            withIdentifiers: affectedIDs.map(\.uuidString)
+        )
+        entries.removeAll { affectedIDs.contains($0.id) }
+        entries.append(contentsOf: replacements)
+        for entry in replacements { schedule(entry) }
+    }
     func delete(_ entry: CalendarEntry, entireSeries: Bool = true) {
         let isCalendarImport = entry.sourceKind == "event"
         let targets: [CalendarEntry]
@@ -130,11 +140,18 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     }
 }
 
+enum RecurrenceEditScope {
+    case single
+    case entireSeries
+    case fromThisOccurrence
+    case customRange(start: Date, end: Date)
+}
+
 private struct EntryEditorRequest: Identifiable {
     let id = UUID()
     let entry: CalendarEntry?
     let defaultDate: Date
-    let editEntireSeries: Bool
+    let editScope: RecurrenceEditScope
 }
 
 private struct CategoryEditorRequest: Identifiable {
@@ -196,7 +213,7 @@ struct ContentView: View {
                     store: store,
                     entry: request.entry,
                     defaultDate: request.defaultDate,
-                    editEntireSeries: request.editEntireSeries,
+                    editScope: request.editScope,
                     palette: p
                 )
                 .id(request.id)
@@ -211,11 +228,14 @@ struct ContentView: View {
                     entry: item,
                     category: store.category(item),
                     palette: p,
-                    edit: { editEntireSeries in
+                    recurrenceRangeEnd: store.entries
+                        .filter { $0.recurrenceGroupID == item.recurrenceGroupID }
+                        .compactMap(\.date).max(),
+                    edit: { editScope in
                         pendingEntryEditorRequest = EntryEditorRequest(
                             entry: item,
                             defaultDate: item.date ?? selectedDate,
-                            editEntireSeries: editEntireSeries
+                            editScope: editScope
                         )
                         detail = nil
                     },
@@ -281,7 +301,7 @@ struct ContentView: View {
                             .buttonStyle(.plain)
 
                             Button {
-                                entryEditorRequest = EntryEditorRequest(entry: nil, defaultDate: selectedDate, editEntireSeries: true)
+                                entryEditorRequest = EntryEditorRequest(entry: nil, defaultDate: selectedDate, editScope: .entireSeries)
                             } label: {
                                 Image(systemName: "plus")
                                     .font(.system(size: 22, weight: .medium))
@@ -1202,117 +1222,438 @@ struct ImportReviewView: View {
 }
 
 struct EntryEditor: View {
-    @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let entry: CalendarEntry?; let defaultDate: Date; let editEntireSeries: Bool; let palette: Palette
-    @State private var title = ""; @State private var categoryID: UUID?; @State private var hasDate = true; @State private var date = Date(); @State private var endDate = Date().addingTimeInterval(3600); @State private var notes = ""; @State private var notify = true; @State private var hours = 24
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var store: CalendarStore
+    let entry: CalendarEntry?
+    let defaultDate: Date
+    let editScope: RecurrenceEditScope
+    let palette: Palette
+
+    @State private var title = ""
+    @State private var categoryID: UUID?
+    @State private var hasDate = true
+    @State private var date = Date()
+    @State private var endDate = Date().addingTimeInterval(3600)
+    @State private var notes = ""
+    @State private var notify = true
+    @State private var hours = 24
     @State private var recurrence = "Mai"
     @State private var recurrenceEnd = Calendar.current.date(byAdding: .year, value: 1, to: Date()) ?? Date()
-    var body: some View { NavigationStack { Form {
-        Section("Dettagli") {
-            TextField("Titolo", text: $title)
-            Picker("Categoria", selection: $categoryID) {
-                ForEach(store.categories) { Text($0.name).tag(Optional($0.id)) }
+    @State private var recurrenceEndManuallyChanged = false
+    @State private var showNoMatchingOccurrences = false
+
+    private var isRecurringScope: Bool {
+        guard entry?.recurrenceGroupID != nil else { return false }
+        if case .single = editScope { return false }
+        return true
+    }
+
+    private var scopedEntries: [CalendarEntry] {
+        guard let currentEntry = entry else { return [] }
+        guard let groupID = currentEntry.recurrenceGroupID else { return [currentEntry] }
+        let group = store.entries.filter {
+            $0.recurrenceGroupID == groupID &&
+            ($0.sourceKind == nil || $0.sourceKind == "event")
+        }.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
+
+        switch editScope {
+        case .single:
+            return [currentEntry]
+        case .entireSeries:
+            return group
+        case .fromThisOccurrence:
+            let threshold = Calendar.current.startOfDay(for: currentEntry.date ?? defaultDate)
+            return group.filter {
+                guard let value = $0.date else { return false }
+                return Calendar.current.startOfDay(for: value) >= threshold
             }
-            Toggle("Con data e orario", isOn: $hasDate)
-            if hasDate {
-                DatePicker(
-                    "Inizio",
-                    selection: Binding(
-                        get: { date },
-                        set: { newStart in
-                            let duration = max(3600, endDate.timeIntervalSince(date))
-                            date = newStart
-                            endDate = newStart.addingTimeInterval(duration)
-                        }
-                    ),
-                    displayedComponents: [.date, .hourAndMinute]
-                )
-                DatePicker("Fine", selection: $endDate, displayedComponents: [.date, .hourAndMinute])
+        case .customRange(let start, let end):
+            let lower = Calendar.current.startOfDay(for: start)
+            let upperExclusive = Calendar.current.date(
+                byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: end)
+            ) ?? end
+            return group.filter {
+                guard let value = $0.date else { return false }
+                return value >= lower && value < upperExclusive
             }
-            TextField("Note", text: $notes, axis: .vertical)
-        }
-        if hasDate && (entry?.recurrenceGroupID == nil || editEntireSeries) {
-            Section("Ripetizione") {
-                Picker("Ripeti", selection: $recurrence) {
-                    Text("Mai").tag("Mai"); Text("Ogni giorno").tag("Giornaliera"); Text("Ogni settimana").tag("Settimanale"); Text("Ogni mese").tag("Mensile"); Text("Ogni anno").tag("Annuale")
-                }
-                if recurrence != "Mai" { DatePicker("Ripeti fino al", selection: $recurrenceEnd, in: date..., displayedComponents: .date) }
-            }
-        }
-        Section("Notifiche") { Toggle("Avvisami in anticipo", isOn: $notify); if notify { Picker("Anticipo", selection: $hours) { Text("1 ora").tag(1); Text("24 ore").tag(24); Text("48 ore").tag(48); Text("1 settimana").tag(168) } } }
-    }.navigationTitle(entry == nil ? "Nuovo impegno" : "Modifica impegno").navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annulla") { dismiss() } }; ToolbarItem(placement: .confirmationAction) { Button("Salva") { save() }.disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || categoryID == nil) } }.onAppear { load() } }.tint(palette.gold) }
-    private func load() {
-        if let e = entry {
-            title = e.title; categoryID = e.categoryID; hasDate = e.date != nil
-            date = e.date ?? defaultDate; endDate = e.endDate ?? date.addingTimeInterval(3600)
-            notes = e.notes; notify = e.reminderEnabled; hours = e.reminderHours
-            recurrence = e.recurrenceFrequency ?? "Mai"
-            recurrenceEnd = e.recurrenceEnd ?? Calendar.current.date(byAdding: .year, value: 1, to: date) ?? date
-        } else {
-            categoryID = store.categories.first?.id; date = defaultDate; endDate = defaultDate.addingTimeInterval(3600)
-            recurrenceEnd = Calendar.current.date(byAdding: .year, value: 1, to: defaultDate) ?? defaultDate
         }
     }
-    private func save() {
-        let isEditingSingleOccurrence = entry?.recurrenceGroupID != nil && !editEntireSeries
 
-        // Una modifica limitata a questa data non altera le altre occorrenze.
-        // Mantiene l'ID della serie: eliminarla da qualunque occorrenza
-        // continuerà a cancellare tutta la serie.
-        if isEditingSingleOccurrence, let entry {
-            let isImportedAppleOccurrence = entry.sourceKind == "event"
-            if isImportedAppleOccurrence, let sourceIdentifier = entry.sourceIdentifier {
-                store.excludeCalendarEvent(sourceIdentifier)
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Dettagli") {
+                    TextField("Titolo", text: $title)
+                    Picker("Categoria", selection: $categoryID) {
+                        ForEach(store.categories) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                    Toggle("Con data e orario", isOn: $hasDate)
+                        .disabled(isRecurringScope)
+                    if hasDate {
+                        DatePicker(
+                            "Inizio",
+                            selection: Binding(
+                                get: { date },
+                                set: { newStart in
+                                    let duration = max(60, endDate.timeIntervalSince(date))
+                                    if !recurrenceEndManuallyChanged {
+                                        recurrenceEnd = applyingCalendarDelta(recurrenceEnd, from: date, to: newStart)
+                                    }
+                                    date = newStart
+                                    endDate = newStart.addingTimeInterval(duration)
+                                }
+                            ),
+                            displayedComponents: [.date, .hourAndMinute]
+                        )
+                        DatePicker("Fine", selection: $endDate, displayedComponents: [.date, .hourAndMinute])
+                    }
+                    TextField("Note", text: $notes, axis: .vertical)
+                }
+
+                if hasDate && (entry?.recurrenceGroupID == nil || isRecurringScope) {
+                    Section("Ripetizione") {
+                        Picker("Ripeti", selection: $recurrence) {
+                            Text("Mai").tag("Mai")
+                            Text("Ogni giorno").tag("Giornaliera")
+                            Text("Ogni settimana").tag("Settimanale")
+                            Text("Ogni mese").tag("Mensile")
+                            Text("Ogni anno").tag("Annuale")
+                        }
+                        if recurrence != "Mai" {
+                            DatePicker(
+                                "Ripeti fino al",
+                                selection: Binding(
+                                    get: { recurrenceEnd },
+                                    set: {
+                                        recurrenceEnd = $0
+                                        recurrenceEndManuallyChanged = true
+                                    }
+                                ),
+                                in: date...,
+                                displayedComponents: .date
+                            )
+                        }
+                    }
+                }
+
+                Section("Notifiche") {
+                    Toggle("Avvisami in anticipo", isOn: $notify)
+                    if notify {
+                        Picker("Anticipo", selection: $hours) {
+                            Text("1 ora").tag(1)
+                            Text("24 ore").tag(24)
+                            Text("48 ore").tag(48)
+                            Text("1 settimana").tag(168)
+                        }
+                    }
+                }
             }
-            let updated = CalendarEntry(
-                id: entry.id,
-                title: title.trimmingCharacters(in: .whitespaces),
-                categoryID: categoryID!,
-                date: hasDate ? date : nil,
-                endDate: hasDate ? endDate : nil,
-                notes: notes,
-                reminderEnabled: notify,
-                reminderHours: hours,
-                completed: entry.completed,
-                sourceIdentifier: isImportedAppleOccurrence ? nil : entry.sourceIdentifier,
-                sourceKind: isImportedAppleOccurrence ? nil : entry.sourceKind,
-                recurrenceGroupID: entry.recurrenceGroupID,
-                recurrenceFrequency: entry.recurrenceFrequency,
-                recurrenceEnd: entry.recurrenceEnd,
-                needsReview: false,
-                sourceTitle: isImportedAppleOccurrence ? nil : entry.sourceTitle,
-                sourceSeriesIdentifier: entry.sourceSeriesIdentifier
-            )
-            store.update(updated)
-            dismiss()
+            .navigationTitle(entry == nil ? "Nuovo impegno" : "Modifica impegno")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Annulla") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Salva") { save() }
+                        .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || categoryID == nil)
+                }
+            }
+            .onAppear { load() }
+            .alert("Nessuna occorrenza nell'intervallo", isPresented: $showNoMatchingOccurrences) {
+                Button("OK", role: .cancel) { }
+            } message: {
+                Text("L'intervallo scelto non contiene date appartenenti a questa serie. Scegli un intervallo diverso.")
+            }
+        }
+        .tint(palette.gold)
+    }
+
+    private func load() {
+        if let entry {
+            let targets = scopedEntries
+            let anchor = targets.first ?? entry
+            title = anchor.title
+            categoryID = anchor.categoryID
+            hasDate = anchor.date != nil
+            date = anchor.date ?? defaultDate
+            endDate = anchor.endDate ?? date.addingTimeInterval(3600)
+            notes = anchor.notes
+            notify = anchor.reminderEnabled
+            hours = anchor.reminderHours
+            recurrence = isRecurringScope ? (anchor.recurrenceFrequency ?? "Mai") : "Mai"
+
+            switch editScope {
+            case .customRange(_, let end):
+                recurrenceEnd = end
+            case .single:
+                recurrenceEnd = anchor.recurrenceEnd ?? date
+            default:
+                recurrenceEnd = anchor.recurrenceEnd ?? targets.last?.date ?? date
+            }
+        } else {
+            categoryID = store.categories.first?.id
+            date = defaultDate
+            endDate = defaultDate.addingTimeInterval(3600)
+            recurrenceEnd = Calendar.current.date(byAdding: .year, value: 1, to: defaultDate) ?? defaultDate
+            recurrence = "Mai"
+        }
+        recurrenceEndManuallyChanged = false
+    }
+
+    private func detachFromApple(_ item: CalendarEntry) -> CalendarEntry {
+        var copy = item
+        if let seriesID = copy.sourceSeriesIdentifier {
+            store.excludeCalendarSeries(seriesID)
+        }
+        if copy.sourceKind == "event", let sourceID = copy.sourceIdentifier {
+            store.excludeCalendarEvent(sourceID)
+        }
+        copy.sourceIdentifier = nil
+        copy.sourceKind = nil
+        copy.sourceTitle = nil
+        copy.sourceSeriesIdentifier = nil
+        copy.needsReview = false
+        return copy
+    }
+
+    private func saveSingleOccurrence(_ selected: CalendarEntry) {
+        guard let groupID = selected.recurrenceGroupID else { return }
+        let originalGroup = store.entries.filter {
+            $0.recurrenceGroupID == groupID &&
+            ($0.sourceKind == nil || $0.sourceKind == "event")
+        }
+        var replacements = originalGroup.map { detachFromApple($0) }
+        if !replacements.contains(where: { $0.id == selected.id }) {
+            replacements.append(detachFromApple(selected))
+        }
+
+        if let index = replacements.firstIndex(where: { $0.id == selected.id }) {
+            var updated = replacements[index]
+            updated.title = title.trimmingCharacters(in: .whitespaces)
+            updated.categoryID = categoryID!
+            updated.date = hasDate ? date : nil
+            updated.endDate = hasDate ? endDate : nil
+            updated.notes = notes
+            updated.reminderEnabled = notify
+            updated.reminderHours = hours
+            updated.needsReview = false
+            replacements[index] = updated
+        }
+        store.applyChanges(replacing: replacements)
+    }
+
+    private func saveRecurringSegment(_ selected: CalendarEntry) -> Bool {
+        guard let groupID = selected.recurrenceGroupID else { return false }
+        let originalGroup = store.entries.filter {
+            $0.recurrenceGroupID == groupID &&
+            ($0.sourceKind == nil || $0.sourceKind == "event")
+        }.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
+
+        let targetIDs = Set(scopedEntries.map(\.id))
+        let targetOriginal = originalGroup.filter { targetIDs.contains($0.id) }
+            .sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
+        guard let anchor = targetOriginal.first, let oldAnchorDate = anchor.date else {
+            showNoMatchingOccurrences = true
+            return false
+        }
+
+        // La serie importata viene congelata in Organizza prima di dividerla:
+        // nessun aggiornamento successivo di Apple Calendar potrà ricreare o sovrascrivere le occorrenze.
+        let localized = originalGroup.map { detachFromApple($0) }
+        let localizedByID = Dictionary(uniqueKeysWithValues: localized.map { ($0.id, $0) })
+        let targetOriginalIDs = Set(targetOriginal.map(\.id))
+        let before = localized.filter {
+            !targetOriginalIDs.contains($0.id) &&
+            ($0.date ?? .distantFuture) < (targetOriginal.first?.date ?? .distantFuture)
+        }.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
+        let after = localized.filter {
+            !targetOriginalIDs.contains($0.id) &&
+            ($0.date ?? .distantPast) > (targetOriginal.last?.date ?? .distantPast)
+        }.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
+
+        let oldFrequency = anchor.recurrenceFrequency ?? "Mai"
+        let intervalChanged = recurrence != oldFrequency
+        let untilLimit = Calendar.current.date(
+            byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: recurrenceEnd)
+        )?.addingTimeInterval(-1) ?? recurrenceEnd
+
+        let newDates: [Date]
+        if recurrence == "Mai" {
+            newDates = [date]
+        } else if intervalChanged {
+            newDates = makeDates(start: date, until: untilLimit, frequency: recurrence, interval: 1)
+        } else {
+            var shifted = targetOriginal.compactMap(\.date)
+                .map { applyingCalendarDelta($0, from: oldAnchorDate, to: date) }
+                .filter { $0 <= untilLimit }
+            if shifted.isEmpty { shifted = [date] }
+            if let last = shifted.last, last < untilLimit {
+                let step = inferredInterval(for: targetOriginal, frequency: recurrence)
+                var cursor = last
+                for _ in 0..<5000 {
+                    guard let next = nextDate(after: cursor, frequency: recurrence, interval: step),
+                          next > cursor, next <= untilLimit else { break }
+                    shifted.append(next)
+                    cursor = next
+                }
+            }
+            newDates = shifted
+        }
+
+        let beforeGroupID: UUID? = before.isEmpty ? nil : groupID
+        let targetGroupID: UUID? = recurrence == "Mai"
+            ? nil
+            : (before.isEmpty ? groupID : UUID())
+        let afterGroupID: UUID? = after.isEmpty
+            ? nil
+            : (before.isEmpty && targetGroupID == nil ? groupID : UUID())
+
+        var replacements: [CalendarEntry] = []
+        for var item in before {
+            item.recurrenceGroupID = beforeGroupID
+            item.recurrenceEnd = before.last?.date
+            replacements.append(item)
+        }
+        for var item in after {
+            item.recurrenceGroupID = afterGroupID
+            item.recurrenceEnd = after.last?.date
+            replacements.append(item)
+        }
+
+        let targetGroupForOccurrences = recurrence == "Mai" ? nil : targetGroupID
+        let duration = max(60, endDate.timeIntervalSince(date))
+        for (index, newStart) in newDates.enumerated() {
+            var occurrence = index < targetOriginal.count
+                ? (localizedByID[targetOriginal[index].id] ?? targetOriginal[index])
+                : CalendarEntry(
+                    title: title,
+                    categoryID: categoryID!,
+                    date: newStart,
+                    endDate: newStart.addingTimeInterval(duration)
+                )
+
+            occurrence.title = title.trimmingCharacters(in: .whitespaces)
+            occurrence.categoryID = categoryID!
+            occurrence.date = newStart
+            occurrence.endDate = newStart.addingTimeInterval(duration)
+            occurrence.notes = notes
+            occurrence.reminderEnabled = notify
+            occurrence.reminderHours = hours
+            occurrence.recurrenceGroupID = targetGroupForOccurrences
+            occurrence.recurrenceFrequency = recurrence == "Mai" ? nil : recurrence
+            occurrence.recurrenceEnd = recurrence == "Mai" ? nil : recurrenceEnd
+            occurrence.sourceIdentifier = nil
+            occurrence.sourceKind = nil
+            occurrence.sourceTitle = nil
+            occurrence.sourceSeriesIdentifier = nil
+            occurrence.needsReview = false
+            replacements.append(occurrence)
+        }
+
+        let reusedTargetIDs = Set(replacements.filter { targetIDs.contains($0.id) }.map(\.id))
+        let deletedTargetIDs = targetIDs.subtracting(reusedTargetIDs)
+        store.applyChanges(replacing: replacements, deleting: deletedTargetIDs)
+        return true
+    }
+
+    private func applyingCalendarDelta(_ value: Date, from oldAnchor: Date, to newAnchor: Date) -> Date {
+        let delta = Calendar.current.dateComponents(
+            [.day, .hour, .minute, .second],
+            from: oldAnchor,
+            to: newAnchor
+        )
+        return Calendar.current.date(byAdding: delta, to: value)
+            ?? value.addingTimeInterval(newAnchor.timeIntervalSince(oldAnchor))
+    }
+
+    private func inferredInterval(for occurrences: [CalendarEntry], frequency: String) -> Int {
+        let dates = occurrences.compactMap(\.date).sorted()
+        guard dates.count >= 2 else { return 1 }
+        let components: Set<Calendar.Component>
+        switch frequency {
+        case "Giornaliera": components = [.day]
+        case "Settimanale": components = [.day]
+        case "Mensile": components = [.month]
+        case "Annuale": components = [.year]
+        default: return 1
+        }
+        guard let first = dates.first, let second = dates.dropFirst().first else { return 1 }
+        let difference = Calendar.current.dateComponents(components, from: first, to: second)
+        if frequency == "Settimanale" {
+            return max(1, Int((Double(difference.day ?? 7) / 7.0).rounded()))
+        }
+        switch frequency {
+        case "Giornaliera": return max(1, difference.day ?? 1)
+        case "Mensile": return max(1, difference.month ?? 1)
+        case "Annuale": return max(1, difference.year ?? 1)
+        default: return 1
+        }
+    }
+
+    private func nextDate(after date: Date, frequency: String, interval: Int) -> Date? {
+        let component: Calendar.Component
+        switch frequency {
+        case "Giornaliera": component = .day
+        case "Settimanale": component = .weekOfYear
+        case "Mensile": component = .month
+        case "Annuale": component = .year
+        default: return nil
+        }
+        return Calendar.current.date(byAdding: component, value: interval, to: date)
+    }
+
+    private func makeDates(start: Date, until: Date, frequency: String, interval: Int) -> [Date] {
+        guard frequency != "Mai" else { return [start] }
+        var result: [Date] = []
+        var cursor = start
+        for _ in 0..<5000 {
+            guard cursor <= until else { break }
+            result.append(cursor)
+            guard let next = nextDate(after: cursor, frequency: frequency, interval: interval),
+                  next > cursor else { break }
+            cursor = next
+        }
+        return result.isEmpty ? [start] : result
+    }
+
+    private func save() {
+        guard let categoryID else { return }
+        if let entry, entry.recurrenceGroupID != nil {
+            var didSave = true
+            switch editScope {
+            case .single:
+                saveSingleOccurrence(entry)
+            default:
+                didSave = saveRecurringSegment(entry)
+            }
+            if didSave { dismiss() }
             return
         }
 
-        let isImportedAppleEvent = entry?.sourceKind == "event"
-        let groupID = recurrence == "Mai" ? nil : (entry?.recurrenceGroupID ?? UUID())
-        // Rimuove sempre l'elemento precedente prima di salvare la nuova versione.
-        // Se era già una serie, delete() elimina tutte le sue occorrenze; se era
-        // un evento singolo, evita di lasciare una copia con lo stesso ID.
+        let importedAppleEvent = entry?.sourceKind == "event"
         if let entry {
-            store.delete(entry)
+            store.delete(entry, entireSeries: false)
         }
 
+        let groupID = recurrence == "Mai" ? nil : UUID()
         let base = CalendarEntry(
             id: entry?.id ?? UUID(),
             title: title.trimmingCharacters(in: .whitespaces),
-            categoryID: categoryID!,
+            categoryID: categoryID,
             date: hasDate ? date : nil,
             endDate: hasDate ? endDate : nil,
             notes: notes,
             reminderEnabled: notify,
             reminderHours: hours,
             completed: entry?.completed ?? false,
-            sourceIdentifier: isImportedAppleEvent ? nil : entry?.sourceIdentifier,
-            sourceKind: isImportedAppleEvent ? nil : entry?.sourceKind,
+            sourceIdentifier: importedAppleEvent ? nil : entry?.sourceIdentifier,
+            sourceKind: importedAppleEvent ? nil : entry?.sourceKind,
             recurrenceGroupID: groupID,
             recurrenceFrequency: recurrence == "Mai" ? nil : recurrence,
             recurrenceEnd: recurrence == "Mai" ? nil : recurrenceEnd,
             needsReview: false,
-            sourceTitle: isImportedAppleEvent ? nil : entry?.sourceTitle,
+            sourceTitle: importedAppleEvent ? nil : entry?.sourceTitle,
             sourceSeriesIdentifier: nil
         )
 
@@ -1322,32 +1663,30 @@ struct EntryEditor: View {
             return
         }
 
-        var cursor = date
-        var first = true
-        let cal = Calendar.current
-        while cursor <= recurrenceEnd {
-            let duration = max(3600, endDate.timeIntervalSince(date))
-            let occurrenceEnd = cursor.addingTimeInterval(duration)
+        let duration = max(60, endDate.timeIntervalSince(date))
+        for occurrenceDate in makeDates(
+            start: date,
+            until: Calendar.current.date(
+                byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: recurrenceEnd)
+            )?.addingTimeInterval(-1) ?? recurrenceEnd,
+            frequency: recurrence,
+            interval: 1
+        ) {
             let occurrence = CalendarEntry(
-                id: first ? base.id : UUID(),
+                id: occurrenceDate == date ? base.id : UUID(),
                 title: base.title,
                 categoryID: base.categoryID,
-                date: cursor,
-                endDate: occurrenceEnd,
+                date: occurrenceDate,
+                endDate: occurrenceDate.addingTimeInterval(duration),
                 notes: base.notes,
                 reminderEnabled: base.reminderEnabled,
                 reminderHours: base.reminderHours,
-                completed: false,
+                completed: occurrenceDate == date ? base.completed : false,
                 recurrenceGroupID: groupID,
                 recurrenceFrequency: recurrence,
                 recurrenceEnd: recurrenceEnd
             )
-            // add() programma anche la notifica di questa specifica occorrenza.
             store.add(occurrence)
-            first = false
-            let component: Calendar.Component = recurrence == "Giornaliera" ? .day : recurrence == "Settimanale" ? .weekOfYear : recurrence == "Mensile" ? .month : .year
-            guard let next = cal.date(byAdding: component, value: 1, to: cursor), next > cursor else { break }
-            cursor = next
         }
         dismiss()
     }
@@ -1357,14 +1696,20 @@ struct EntryDetail: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showDeleteSeriesChoice = false
     @State private var showEditSeriesChoice = false
+    @State private var showRangePicker = false
     let entry: CalendarEntry
     let category: AppCategory
     let palette: Palette
-    let edit: (Bool) -> Void
+    let recurrenceRangeEnd: Date?
+    let edit: (RecurrenceEditScope) -> Void
     let delete: (Bool) -> Void
 
     private var isRecurringSeries: Bool {
         entry.recurrenceGroupID != nil && (entry.sourceKind == nil || entry.sourceKind == "event")
+    }
+
+    private var rangePickerEnd: Date {
+        recurrenceRangeEnd ?? entry.recurrenceEnd ?? entry.date ?? Date()
     }
 
     var body: some View {
@@ -1396,7 +1741,7 @@ struct EntryDetail: View {
                         if isRecurringSeries {
                             showEditSeriesChoice = true
                         } else {
-                            edit(true)
+                            edit(.single)
                         }
                     }
                     .buttonStyle(.borderedProminent)
@@ -1422,11 +1767,13 @@ struct EntryDetail: View {
                 isPresented: $showEditSeriesChoice,
                 titleVisibility: .visible
             ) {
-                Button("Solo questa occorrenza") { edit(false) }
-                Button("Tutta la serie") { edit(true) }
+                Button("Solo questa occorrenza") { edit(.single) }
+                Button("Tutta la serie") { edit(.entireSeries) }
+                Button("Questa e tutte le successive") { edit(.fromThisOccurrence) }
+                Button("Intervallo personalizzato") { showRangePicker = true }
                 Button("Annulla", role: .cancel) {}
             } message: {
-                Text("Puoi modificare soltanto la data selezionata oppure aggiornare tutte le occorrenze della serie.")
+                Text("Scegli quali occorrenze modificare. Le altre resteranno invariate.")
             }
             .confirmationDialog(
                 "Eliminare l'impegno ricorrente?",
@@ -1439,8 +1786,57 @@ struct EntryDetail: View {
             } message: {
                 Text("Puoi rimuovere soltanto questa data oppure tutte le occorrenze della serie da Organizza. Apple Calendar non verrà modificato.")
             }
+            .sheet(isPresented: $showRangePicker) {
+                RecurrenceRangePicker(
+                    initialStart: entry.date ?? Date(),
+                    initialEnd: rangePickerEnd
+                ) { start, end in
+                    edit(.customRange(start: start, end: end))
+                }
+            }
         }
         .tint(palette.gold)
+    }
+}
+
+private struct RecurrenceRangePicker: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var start: Date
+    @State private var end: Date
+    let confirm: (Date, Date) -> Void
+
+    init(initialStart: Date, initialEnd: Date, confirm: @escaping (Date, Date) -> Void) {
+        _start = State(initialValue: initialStart)
+        _end = State(initialValue: max(initialStart, initialEnd))
+        self.confirm = confirm
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Occorrenze da modificare") {
+                    DatePicker("Da", selection: $start, displayedComponents: .date)
+                    DatePicker("A", selection: $end, displayedComponents: .date)
+                }
+                Text("Saranno modificate soltanto le occorrenze della serie comprese tra queste due date. Quelle precedenti e successive resteranno invariate.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .navigationTitle("Intervallo personalizzato")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Annulla") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Continua") {
+                        confirm(start, end)
+                        dismiss()
+                    }
+                    .disabled(Calendar.current.startOfDay(for: start) > Calendar.current.startOfDay(for: end))
+                }
+            }
+        }
     }
 }
 
