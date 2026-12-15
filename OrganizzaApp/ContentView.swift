@@ -656,10 +656,19 @@ struct ContentView: View {
                 $0.sourceKind == "event" || $0.sourceKind == "holiday"
             }
 
-            func occurrenceIdentifier(for event: EKEvent) -> String {
+            func legacyOccurrenceIdentifier(for event: EKEvent) -> String {
                 let originalOccurrence = event.occurrenceDate ?? event.startDate ?? .distantPast
                 let timestamp = Int64(originalOccurrence.timeIntervalSince1970.rounded())
                 return "\(seriesKey(for: event))::occurrence::\(timestamp)"
+            }
+
+            func occurrenceIdentifier(for event: EKEvent) -> String {
+                // Gli eventi singoli usano un ID stabile anche se su Apple
+                // vengono spostati o modificati; le serie distinguono le date.
+                guard event.hasRecurrenceRules || event.occurrenceDate != nil else {
+                    return "\(seriesKey(for: event))::single"
+                }
+                return legacyOccurrenceIdentifier(for: event)
             }
 
             func previousEntry(for event: EKEvent) -> CalendarEntry? {
@@ -667,8 +676,15 @@ struct ContentView: View {
                 if let exact = previous.first(where: { $0.sourceIdentifier == occurrenceID }) {
                     return exact
                 }
+                // Migra gli ID della versione precedente, che usava la data anche
+                // per gli eventi singoli.
+                let oldOccurrenceID = legacyOccurrenceIdentifier(for: event)
+                if oldOccurrenceID != occurrenceID,
+                   let old = previous.first(where: { $0.sourceIdentifier == oldOccurrenceID }) {
+                    return old
+                }
 
-                // Migra gli eventi salvati dalle versioni precedenti, che usavano
+                // Migra gli eventi salvati dalle versioni più vecchie, che usavano
                 // un unico eventIdentifier anche per più occorrenze ricorrenti.
                 let legacyID = event.eventIdentifier ?? event.calendarItemIdentifier
                 return previous.first(where: {
@@ -690,10 +706,11 @@ struct ContentView: View {
 
             let eventsBySeries = Dictionary(grouping: events, by: { seriesKey(for: $0) })
             let eventIDsBySeries = Dictionary(grouping: events, by: { seriesKey(for: $0) }).mapValues {
-                Set($0.flatMap { [occurrenceIdentifier(for: $0), $0.eventIdentifier ?? $0.calendarItemIdentifier] })
+                Set($0.flatMap { [occurrenceIdentifier(for: $0), legacyOccurrenceIdentifier(for: $0), $0.eventIdentifier ?? $0.calendarItemIdentifier] })
             }
 
             var seriesGroupIDs: [String: UUID] = [:]
+            var previouslyImportedSeriesIDs = Set<String>()
             for (seriesIdentifier, occurrences) in eventsBySeries {
                 let isRecurringSeries = occurrences.count > 1 || occurrences.contains { $0.hasRecurrenceRules }
                 guard isRecurringSeries else { continue }
@@ -702,9 +719,14 @@ struct ContentView: View {
                 let existingGroup = store.entries.first {
                     $0.recurrenceGroupID != nil &&
                     ($0.sourceSeriesIdentifier == seriesIdentifier ||
-                     ( $0.sourceIdentifier.map { occurrenceIDs.contains($0) } ?? false))
+                     ($0.sourceIdentifier.map { occurrenceIDs.contains($0) } ?? false))
                 }?.recurrenceGroupID
-                seriesGroupIDs[seriesIdentifier] = existingGroup ?? UUID()
+                if let existingGroup {
+                    seriesGroupIDs[seriesIdentifier] = existingGroup
+                    previouslyImportedSeriesIDs.insert(seriesIdentifier)
+                } else {
+                    seriesGroupIDs[seriesIdentifier] = UUID()
+                }
             }
 
             var insertedEvents: [CalendarEntry] = []
@@ -717,6 +739,7 @@ struct ContentView: View {
                 guard !identifier.isEmpty,
                       seenIdentifiers.insert(identifier).inserted,
                       !store.isCalendarEventExcluded(identifier),
+                      !store.isCalendarEventExcluded(legacyOccurrenceIdentifier(for: event)),
                       !store.isCalendarEventExcluded(legacyIdentifier) else { continue }
 
                 let seriesIdentifier = seriesKey(for: event)
@@ -743,6 +766,12 @@ struct ContentView: View {
                         repaired.sourceSeriesIdentifier = seriesIdentifier
                     }
                     if repaired != old { repairedOccurrences.append(repaired) }
+                    continue
+                }
+
+                // La serie è già stata acquisita: non importare occorrenze nuove
+                // create successivamente o rese visibili da modifiche su Apple.
+                if previouslyImportedSeriesIDs.contains(seriesIdentifier) {
                     continue
                 }
 
