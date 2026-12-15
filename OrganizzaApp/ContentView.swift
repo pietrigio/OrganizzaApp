@@ -445,6 +445,7 @@ struct ContentView: View {
             dates: dates,
             entries: visible.filter { $0.date != nil },
             categories: store.categories,
+            selectedDate: selectedDate,
             palette: p,
             isWeekly: true,
             onEntry: { detail = $0 },
@@ -469,6 +470,7 @@ struct ContentView: View {
                 dates: [selectedDate],
                 entries: visible.filter { $0.date != nil },
                 categories: store.categories,
+                selectedDate: selectedDate,
                 palette: p,
                 isWeekly: false,
                 onEntry: { detail = $0 },
@@ -1107,6 +1109,7 @@ private struct HourlyCalendarGrid: View {
     let dates: [Date]
     let entries: [CalendarEntry]
     let categories: [AppCategory]
+    let selectedDate: Date
     let palette: Palette
     let isWeekly: Bool
     let onEntry: (CalendarEntry) -> Void
@@ -1157,7 +1160,7 @@ private struct HourlyCalendarGrid: View {
                                 .foregroundStyle(Calendar.current.isDateInToday(date) ? palette.gold : palette.secondary)
                             Text(date.formatted(.dateTime.day()))
                                 .font(.system(size: 17, weight: .semibold, design: .rounded))
-                                .foregroundStyle(Calendar.current.isDate(date, inSameDayAs: dates.first ?? date) && !isWeekly ? palette.gold : palette.primary)
+                                .foregroundStyle(Calendar.current.isDate(date, inSameDayAs: selectedDate) ? palette.gold : palette.primary)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Calendar.current.isDateInToday(date) ? palette.gold.opacity(0.10) : .clear)
@@ -1620,6 +1623,14 @@ struct EntryEditor: View {
         return true
     }
 
+    private var isReminderCategory: Bool {
+        guard let categoryID,
+              let category = store.categories.first(where: { $0.id == categoryID }) else {
+            return false
+        }
+        return category.name.localizedCaseInsensitiveCompare("Promemoria") == .orderedSame
+    }
+
     private var scopedEntries: [CalendarEntry] {
         guard let currentEntry = entry else { return [] }
         guard let groupID = currentEntry.recurrenceGroupID else { return [currentEntry] }
@@ -1662,22 +1673,26 @@ struct EntryEditor: View {
                     Toggle("Con data e orario", isOn: $hasDate)
                         .disabled(isRecurringScope)
                     if hasDate {
-                        DatePicker(
-                            "Inizio",
-                            selection: Binding(
-                                get: { date },
-                                set: { newStart in
-                                    let duration = max(60, endDate.timeIntervalSince(date))
-                                    if !recurrenceEndManuallyChanged {
-                                        recurrenceEnd = applyingCalendarDelta(recurrenceEnd, from: date, to: newStart)
+                        if isReminderCategory {
+                            DatePicker("Data e ora", selection: $date, displayedComponents: [.date, .hourAndMinute])
+                        } else {
+                            DatePicker(
+                                "Inizio",
+                                selection: Binding(
+                                    get: { date },
+                                    set: { newStart in
+                                        let duration = max(60, endDate.timeIntervalSince(date))
+                                        if !recurrenceEndManuallyChanged {
+                                            recurrenceEnd = applyingCalendarDelta(recurrenceEnd, from: date, to: newStart)
+                                        }
+                                        date = newStart
+                                        endDate = newStart.addingTimeInterval(duration)
                                     }
-                                    date = newStart
-                                    endDate = newStart.addingTimeInterval(duration)
-                                }
-                            ),
-                            displayedComponents: [.date, .hourAndMinute]
-                        )
-                        DatePicker("Fine", selection: $endDate, displayedComponents: [.date, .hourAndMinute])
+                                ),
+                                displayedComponents: [.date, .hourAndMinute]
+                            )
+                            DatePicker("Fine", selection: $endDate, displayedComponents: [.date, .hourAndMinute])
+                        }
                     }
                     TextField("Note", text: $notes, axis: .vertical)
                 }
@@ -1732,6 +1747,13 @@ struct EntryEditor: View {
                 }
             }
             .onAppear { load() }
+            .onChange(of: categoryID) { _, _ in
+                if isReminderCategory {
+                    endDate = date
+                } else if endDate <= date {
+                    endDate = date.addingTimeInterval(3600)
+                }
+            }
             .alert("Nessuna occorrenza nell'intervallo", isPresented: $showNoMatchingOccurrences) {
                 Button("OK", role: .cancel) { }
             } message: {
@@ -1811,7 +1833,7 @@ struct EntryEditor: View {
             updated.title = title.trimmingCharacters(in: .whitespaces)
             updated.categoryID = categoryID!
             updated.date = hasDate ? date : nil
-            updated.endDate = hasDate ? endDate : nil
+            updated.endDate = hasDate ? (isReminderCategory ? date : endDate) : nil
             updated.notes = notes
             updated.reminderEnabled = notify
             updated.reminderHours = hours
@@ -1899,7 +1921,7 @@ struct EntryEditor: View {
         }
 
         let targetGroupForOccurrences = targetGroupID
-        let duration = max(60, endDate.timeIntervalSince(date))
+        let duration = isReminderCategory ? 0 : max(60, endDate.timeIntervalSince(date))
         for (index, newStart) in newDates.enumerated() {
             var occurrence = index < targetOriginal.count
                 ? (localizedByID[targetOriginal[index].id] ?? targetOriginal[index])
@@ -2024,7 +2046,7 @@ struct EntryEditor: View {
             title: title.trimmingCharacters(in: .whitespaces),
             categoryID: categoryID,
             date: hasDate ? date : nil,
-            endDate: hasDate ? endDate : nil,
+            endDate: hasDate ? (isReminderCategory ? date : endDate) : nil,
             notes: notes,
             reminderEnabled: notify,
             reminderHours: hours,
@@ -2047,7 +2069,7 @@ struct EntryEditor: View {
             return
         }
 
-        let duration = max(60, endDate.timeIntervalSince(date))
+        let duration = isReminderCategory ? 0 : max(60, endDate.timeIntervalSince(date))
         for occurrenceDate in makeDates(
             start: date,
             until: Calendar.current.date(
