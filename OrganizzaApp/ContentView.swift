@@ -141,6 +141,7 @@ struct ContentView: View {
     @State private var importingAppleData = false
     @State private var hasStartedInitialAppleSync = false
     @State private var showImportReview = false
+    @State private var presentReviewAfterCalendarRefresh = false
     @State private var showCalendarImportAlert = false
     @State private var calendarImportAlert = ""
     @Environment(\.scenePhase) private var scenePhase
@@ -270,7 +271,7 @@ struct ContentView: View {
                         }
                     }
 
-                    Button { resetCalendar(); Task { await importAppleData() } } label: {
+                    Button { resetCalendar(); refreshCalendarAndReview() } label: {
                         VStack(spacing: 2) {
                             Image(systemName: "calendar").font(.title2)
                             Text("Calendario").font(.headline.bold())
@@ -888,14 +889,22 @@ struct ContentView: View {
         }
 
         store.persist()
-        if !isHome && !showImportReview &&
-            store.entries.contains(where: { $0.needsReview == true }) {
-            showImportReview = true
+        if presentReviewAfterCalendarRefresh {
+            presentReviewAfterCalendarRefresh = false
+            if !isHome && !showImportReview &&
+                store.entries.contains(where: { $0.needsReview == true }) {
+                showImportReview = true
+            }
         }
     }
 
     private func enterCalendar() {
         isHome = false
+        refreshCalendarAndReview()
+    }
+
+    private func refreshCalendarAndReview() {
+        presentReviewAfterCalendarRefresh = true
         Task { await importAppleData() }
     }
 
