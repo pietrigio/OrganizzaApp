@@ -1736,13 +1736,13 @@ struct EntryEditor: View {
             completed: entry?.completed ?? false,
             sourceIdentifier: importedAppleEvent ? nil : entry?.sourceIdentifier,
             sourceKind: importedAppleEvent ? nil : entry?.sourceKind,
-            sourceExternalIdentifier: importedAppleEvent ? nil : entry?.sourceExternalIdentifier,
             recurrenceGroupID: groupID,
             recurrenceSeriesID: groupID,
             recurrenceFrequency: recurrence == "Mai" ? nil : recurrence,
             recurrenceEnd: recurrence == "Mai" ? nil : recurrenceEnd,
             needsReview: false,
             sourceTitle: importedAppleEvent ? nil : entry?.sourceTitle,
+            sourceExternalIdentifier: importedAppleEvent ? nil : entry?.sourceExternalIdentifier,
             sourceSeriesIdentifier: nil
         )
 
