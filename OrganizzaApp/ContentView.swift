@@ -1674,7 +1674,20 @@ struct EntryEditor: View {
                         .disabled(isRecurringScope)
                     if hasDate {
                         if isReminderCategory {
-                            DatePicker("Data e ora", selection: $date, displayedComponents: [.date, .hourAndMinute])
+                            DatePicker(
+                                "Data e ora",
+                                selection: Binding(
+                                    get: { date },
+                                    set: { newStart in
+                                        if !recurrenceEndManuallyChanged {
+                                            recurrenceEnd = applyingCalendarDelta(recurrenceEnd, from: date, to: newStart)
+                                        }
+                                        date = newStart
+                                        endDate = newStart
+                                    }
+                                ),
+                                displayedComponents: [.date, .hourAndMinute]
+                            )
                         } else {
                             DatePicker(
                                 "Inizio",
