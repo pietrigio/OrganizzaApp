@@ -627,19 +627,38 @@ struct ContentView: View {
             }
             let eventCategory = store.ensureDefaultCategory()
             let holidayCategory = ensureCategory("Festività", in: &store.categories, color: "78909C")
-            let previous = Dictionary(
-                store.entries.filter { $0.sourceKind == "event" || $0.sourceKind == "holiday" }.compactMap { item in
-                    item.sourceIdentifier.map { ($0, item) }
-                },
-                uniquingKeysWith: { first, _ in first }
-            )
+            let previous = store.entries.filter {
+                $0.sourceKind == "event" || $0.sourceKind == "holiday"
+            }
 
-            // EventKit assegna un external identifier condiviso alle occorrenze
-            // della stessa serie; eventIdentifier resta invece quello della singola data.
+            // L'external identifier identifica la serie; l' occurrenceDate identifica
+            // la singola data. Così ogni domenica conserva un ID locale distinto.
             func seriesKey(for event: EKEvent) -> String {
                 let externalID = event.calendarItemExternalIdentifier ?? ""
                 let stableID = externalID.isEmpty ? event.calendarItemIdentifier : externalID
                 return "\(event.calendar.calendarIdentifier)::\(stableID)"
+            }
+
+            func occurrenceIdentifier(for event: EKEvent) -> String {
+                let baseID = event.eventIdentifier ?? event.calendarItemIdentifier
+                let originalOccurrence = event.occurrenceDate ?? event.startDate
+                let timestamp = Int64(originalOccurrence.timeIntervalSince1970.rounded())
+                return "\(baseID)::occurrence::\(timestamp)"
+            }
+
+            func previousEntry(for event: EKEvent) -> CalendarEntry? {
+                let occurrenceID = occurrenceIdentifier(for: event)
+                if let exact = previous.first(where: { $0.sourceIdentifier == occurrenceID }) {
+                    return exact
+                }
+
+                // Migra gli eventi salvati dalle versioni precedenti, che usavano
+                // un unico eventIdentifier anche per più occorrenze ricorrenti.
+                let legacyID = event.eventIdentifier ?? event.calendarItemIdentifier
+                return previous.first(where: {
+                    guard $0.sourceIdentifier == legacyID, let savedDate = $0.date else { return false }
+                    return abs(savedDate.timeIntervalSince(event.startDate)) < 1
+                })
             }
 
             func frequencyName(for event: EKEvent) -> String? {
@@ -655,7 +674,7 @@ struct ContentView: View {
 
             let eventsBySeries = Dictionary(grouping: events, by: { seriesKey(for: $0) })
             let eventIDsBySeries = Dictionary(grouping: events, by: { seriesKey(for: $0) }).mapValues {
-                Set($0.map { $0.eventIdentifier ?? $0.calendarItemIdentifier })
+                Set($0.flatMap { [occurrenceIdentifier(for: $0), $0.eventIdentifier ?? $0.calendarItemIdentifier] })
             }
 
             var seriesGroupIDs: [String: UUID] = [:]
@@ -677,10 +696,12 @@ struct ContentView: View {
             var seenIdentifiers = Set<String>()
 
             for event in events {
-                let identifier = event.eventIdentifier ?? event.calendarItemIdentifier
+                let legacyIdentifier = event.eventIdentifier ?? event.calendarItemIdentifier
+                let identifier = occurrenceIdentifier(for: event)
                 guard !identifier.isEmpty,
                       seenIdentifiers.insert(identifier).inserted,
-                      !store.isCalendarEventExcluded(identifier) else { continue }
+                      !store.isCalendarEventExcluded(identifier),
+                      !store.isCalendarEventExcluded(legacyIdentifier) else { continue }
 
                 let seriesIdentifier = seriesKey(for: event)
                 let groupID = seriesGroupIDs[seriesIdentifier]
@@ -690,15 +711,16 @@ struct ContentView: View {
 
                 // Gli eventi già importati non vengono mai cancellati o sovrascritti:
                 // modifiche e cancellazioni in Apple Calendar non modificano Organizza.
-                if let old = previous[identifier] {
+                if let old = previousEntry(for: event) {
+                    var repaired = old
+                    repaired.sourceIdentifier = identifier
                     if let groupID {
-                        var repaired = old
                         repaired.recurrenceGroupID = groupID
                         repaired.sourceSeriesIdentifier = seriesIdentifier
                         repaired.recurrenceFrequency = recurrenceFrequency ?? repaired.recurrenceFrequency
                         repaired.recurrenceEnd = recurrenceEnd ?? repaired.recurrenceEnd
-                        if repaired != old { repairedOccurrences.append(repaired) }
                     }
+                    if repaired != old { repairedOccurrences.append(repaired) }
                     continue
                 }
 
