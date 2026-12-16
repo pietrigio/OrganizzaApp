@@ -1198,7 +1198,10 @@ private struct WeeklyHorizontalCalendarGrid: View {
                 Text(String(format: "%02d:00", section * 3))
                     .font(.system(size: 10, weight: .medium, design: .rounded))
                     .foregroundStyle(palette.secondary)
-                    .offset(x: CGFloat(section * 3) * hourWidth + 3, y: 3)
+                    .padding(.leading, 4)
+                    .padding(.top, 3)
+                    .frame(width: hourWidth * 3, height: headerHeight, alignment: .topLeading)
+                    .offset(x: CGFloat(section * 3) * hourWidth)
             }
         }
         .frame(width: timelineWidth, height: headerHeight)
@@ -1525,6 +1528,15 @@ private struct HourlyCalendarGrid: View {
                         height: eventHeight(for: segment),
                         alignment: .topLeading
                     )
+                    .background(
+                        eventColor(for: segment).opacity(palette.dark ? 0.38 : 0.20),
+                        in: RoundedRectangle(cornerRadius: 6)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(eventColor(for: segment).opacity(0.75), lineWidth: 0.8)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
                     .offset(
                         x: CGFloat(segment.laneIndex) * width / CGFloat(segment.laneCount) + 2,
                         y: CGFloat(segment.startMinute / 60) * hourHeight
@@ -1633,9 +1645,12 @@ private struct HourlyCalendarGrid: View {
         return max(16, CGFloat((segment.endMinute - segment.startMinute) / 60) * hourHeight)
     }
 
-    private func eventCard(_ segment: TimeGridSegment) -> some View {
+    private func eventColor(for segment: TimeGridSegment) -> Color {
         let category = categories.first(where: { $0.id == segment.entry.categoryID })
-        let color = Color(hex: category?.hex ?? "8B929B")
+        return Color(hex: category?.hex ?? "8B929B")
+    }
+
+    private func eventCard(_ segment: TimeGridSegment) -> some View {
         let height = eventHeight(for: segment)
         return VStack(alignment: .leading, spacing: 2) {
             Text(segment.entry.title)
@@ -1653,8 +1668,6 @@ private struct HourlyCalendarGrid: View {
         .padding(.horizontal, 4)
         .padding(.vertical, 3)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(color.opacity(palette.dark ? 0.38 : 0.20), in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(color.opacity(0.75), lineWidth: 0.8))
         .opacity(segment.entry.completed ? 0.58 : 1)
         .contentShape(Rectangle())
         .onTapGesture {
