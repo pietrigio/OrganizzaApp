@@ -1187,22 +1187,20 @@ private struct WeeklyHorizontalCalendarGrid: View {
 
     private var timeRuler: some View {
         HStack(spacing: 0) {
-            ForEach(0..<8, id: \.self) { section in
-                ZStack(alignment: .top) {
-                    HStack(spacing: 0) {
-                        ForEach(0..<3, id: \.self) { hourInSection in
-                            let hour = section * 3 + hourInSection
-                            Rectangle()
-                                .fill(palette.border.opacity(hour.isMultiple(of: 3) ? 0.9 : 0.45))
-                                .frame(width: hourWidth, height: headerHeight)
-                        }
+            ForEach(0..<24, id: \.self) { hour in
+                ZStack {
+                    Rectangle()
+                        .fill(palette.border.opacity(hour.isMultiple(of: 3) ? 0.9 : 0.45))
+                    if hour.isMultiple(of: 3) {
+                        Text(String(format: "%02d:00", hour))
+                            .font(.system(size: 9, weight: .medium, design: .rounded))
+                            .foregroundStyle(palette.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     }
-                    Text(String(format: "%02d:00", section * 3))
-                        .font(.system(size: 10, weight: .medium, design: .rounded))
-                        .foregroundStyle(palette.secondary)
-                        .padding(.top, 3)
                 }
-                .frame(width: hourWidth * 3, height: headerHeight)
+                .frame(width: hourWidth, height: headerHeight)
             }
         }
         .frame(width: timelineWidth, height: headerHeight, alignment: .leading)
@@ -1516,54 +1514,37 @@ private struct HourlyCalendarGrid: View {
 
     private func dayColumn(for date: Date, width: CGFloat) -> some View {
         let segments = makeSegments(for: date)
-        return GeometryReader { geometry in
-            ZStack(alignment: .topLeading) {
-                VStack(spacing: 0) {
-                    ForEach(0..<24, id: \.self) { hour in
-                        Rectangle()
-                            .fill(palette.border.opacity(hour.isMultiple(of: 3) ? 0.95 : 0.48))
-                            .frame(height: hour.isMultiple(of: 3) ? 0.9 : 0.55)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .frame(height: hourHeight, alignment: .top)
-                    }
-                    Rectangle().fill(palette.border).frame(height: 0.8)
+        return ZStack(alignment: .topLeading) {
+            VStack(spacing: 0) {
+                ForEach(0..<24, id: \.self) { hour in
+                    Rectangle()
+                        .fill(palette.border.opacity(hour.isMultiple(of: 3) ? 0.95 : 0.48))
+                        .frame(height: hour.isMultiple(of: 3) ? 0.9 : 0.55)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: hourHeight, alignment: .top)
                 }
-                .frame(width: geometry.size.width, height: timelineHeight, alignment: .topLeading)
-
-                ForEach(segments) { segment in
-                    let laneWidth = geometry.size.width / CGFloat(segment.laneCount)
-                    let cardWidth = max(20, laneWidth - 4)
-                    let cardHeight = eventHeight(for: segment)
-                    eventCard(segment)
-                        .frame(width: cardWidth, height: cardHeight, alignment: .topLeading)
-                        .background(
-                            eventColor(for: segment).opacity(palette.dark ? 0.38 : 0.20)
-                        )
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(eventColor(for: segment).opacity(0.75), lineWidth: 0.8)
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .position(
-                            x: CGFloat(segment.laneIndex) * laneWidth + laneWidth / 2,
-                            y: CGFloat(segment.startMinute / 60) * hourHeight + cardHeight / 2
-                        )
-                        .zIndex(Double(segment.laneIndex + 1))
-                }
+                Rectangle().fill(palette.border).frame(height: 0.8)
             }
-            .frame(width: geometry.size.width, height: timelineHeight, alignment: .topLeading)
-            .clipped()
+
+            ForEach(segments) { segment in
+                eventCard(segment)
+                    .frame(
+                        width: max(20, width / CGFloat(segment.laneCount) - 4),
+                        height: eventHeight(for: segment),
+                        alignment: .topLeading
+                    )
+                    .offset(
+                        x: CGFloat(segment.laneIndex) * width / CGFloat(segment.laneCount) + 2,
+                        y: CGFloat(segment.startMinute / 60) * hourHeight
+                    )
+                    .zIndex(Double(segment.laneIndex + 1))
+            }
         }
-        .frame(width: width, height: timelineHeight)
+        .frame(width: width, height: timelineHeight, alignment: .topLeading)
         .overlay(alignment: .trailing) {
             Rectangle().fill(palette.border).frame(width: 0.7)
         }
-    }
-
-    private func minuteOfDay(_ date: Date) -> Double {
-        let components = Calendar.current.dateComponents([.hour, .minute, .second], from: date)
-        return Double((components.hour ?? 0) * 60 + (components.minute ?? 0))
-            + Double(components.second ?? 0) / 60
+        .clipped()
     }
 
     private func makeSegments(for date: Date) -> [TimeGridSegment] {
@@ -1581,7 +1562,7 @@ private struct HourlyCalendarGrid: View {
 
             if isPoint {
                 guard start >= dayStart && start < dayEnd else { continue }
-                let minute = minuteOfDay(start)
+                let minute = max(0, min(1439.0, start.timeIntervalSince(dayStart) / 60))
                 raw.append(RawTimeGridItem(
                     entry: entry,
                     startMinute: minute,
@@ -1593,8 +1574,8 @@ private struct HourlyCalendarGrid: View {
                 guard start < dayEnd && savedEnd > dayStart else { continue }
                 let clippedStart = max(start, dayStart)
                 let clippedEnd = min(savedEnd, dayEnd)
-                let startMinute = clippedStart <= dayStart ? 0 : minuteOfDay(clippedStart)
-                let endMinute = clippedEnd >= dayEnd ? 1440 : max(startMinute, minuteOfDay(clippedEnd))
+                let startMinute = max(0, min(1439.0, clippedStart.timeIntervalSince(dayStart) / 60))
+                let endMinute = max(startMinute, min(1440.0, clippedEnd.timeIntervalSince(dayStart) / 60))
                 raw.append(RawTimeGridItem(
                     entry: entry,
                     startMinute: startMinute,
@@ -1660,18 +1641,16 @@ private struct HourlyCalendarGrid: View {
         return max(16, CGFloat((segment.endMinute - segment.startMinute) / 60) * hourHeight)
     }
 
-    private func eventColor(for segment: TimeGridSegment) -> Color {
-        let category = categories.first(where: { $0.id == segment.entry.categoryID })
-        return Color(hex: category?.hex ?? "8B929B")
-    }
-
     private func eventCard(_ segment: TimeGridSegment) -> some View {
+        let category = categories.first(where: { $0.id == segment.entry.categoryID })
+        let color = Color(hex: category?.hex ?? "8B929B")
         let height = eventHeight(for: segment)
         return VStack(alignment: .leading, spacing: 2) {
             Text(segment.entry.title)
                 .font(.system(size: isWeekly ? 10 : 12, weight: .semibold))
                 .foregroundStyle(palette.primary)
                 .lineLimit(height >= 46 ? 2 : 1)
+                .fixedSize(horizontal: false, vertical: false)
             if height >= 38 {
                 Text(segmentTimeText(segment))
                     .font(.system(size: isWeekly ? 8 : 10, weight: .medium, design: .rounded))
@@ -1681,6 +1660,9 @@ private struct HourlyCalendarGrid: View {
         }
         .padding(.horizontal, 4)
         .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(color.opacity(palette.dark ? 0.38 : 0.20), in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(color.opacity(0.75), lineWidth: 0.8))
         .opacity(segment.entry.completed ? 0.58 : 1)
         .contentShape(Rectangle())
         .onTapGesture {
