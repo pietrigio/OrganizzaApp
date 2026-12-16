@@ -19,6 +19,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     var notes = ""
     var reminderEnabled = false
     var reminderHours = 24
+    var reminderDate: Date? = nil
     var completed = false
     var sourceIdentifier: String? = nil
     var sourceKind: String? = nil
@@ -180,8 +181,8 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     }
     private func schedule(_ entry: CalendarEntry) {
         guard entry.reminderEnabled, let date = entry.date else { return }
-        let fire = date.addingTimeInterval(-Double(entry.reminderHours * 3600))
-        guard fire > Date() else { return }
+        let fire = entry.reminderDate ?? date.addingTimeInterval(-Double(entry.reminderHours * 3600))
+        guard fire > Date(), fire < date else { return }
         let content = UNMutableNotificationContent(); content.title = entry.title; content.body = "Hai un impegno in programma."; content.sound = .default
         let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: fire)
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: entry.id.uuidString, content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
@@ -1922,6 +1923,7 @@ struct EntryEditor: View {
     @State private var notes = ""
     @State private var notify = true
     @State private var hours = 24
+    @State private var customReminderDate = Date().addingTimeInterval(3600)
     @State private var recurrence = "Mai"
     @State private var recurrenceEnd = Calendar.current.date(byAdding: .year, value: 1, to: Date()) ?? Date()
     @State private var recurrenceEndManuallyChanged = false
@@ -1940,6 +1942,22 @@ struct EntryEditor: View {
             return false
         }
         return category.name.localizedCaseInsensitiveCompare("Promemoria") == .orderedSame
+    }
+
+    private var customReminderRange: ClosedRange<Date>? {
+        guard hasDate else { return nil }
+        let earliest = Date().addingTimeInterval(60)
+        let latest = date.addingTimeInterval(-60)
+        guard earliest <= latest else { return nil }
+        return earliest...latest
+    }
+
+    private func normalizeCustomReminderDate() {
+        guard let range = customReminderRange else {
+            if hours == 0 { hours = 24 }
+            return
+        }
+        customReminderDate = min(max(customReminderDate, range.lowerBound), range.upperBound)
     }
 
     private var scopedEntries: [CalendarEntry] {
@@ -2053,8 +2071,26 @@ struct EntryEditor: View {
                         Picker("Anticipo", selection: $hours) {
                             Text("1 ora").tag(1)
                             Text("24 ore").tag(24)
-                            Text("48 ore").tag(48)
                             Text("1 settimana").tag(168)
+                            Text("Data e ora personalizzate").tag(0)
+                                .disabled(customReminderRange == nil)
+                        }
+                        if hours == 0 {
+                            if let range = customReminderRange {
+                                DatePicker(
+                                    "Avvisami il",
+                                    selection: $customReminderDate,
+                                    in: range,
+                                    displayedComponents: [.date, .hourAndMinute]
+                                )
+                                Text("Scegli un momento successivo a ora e precedente all'inizio dell'evento.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("Per un anticipo personalizzato, l'evento deve iniziare almeno un minuto da adesso.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -2071,6 +2107,15 @@ struct EntryEditor: View {
                 }
             }
             .onAppear { load() }
+            .onChange(of: date) { _, _ in
+                if hours == 0 { normalizeCustomReminderDate() }
+            }
+            .onChange(of: hours) { _, newValue in
+                if newValue == 0 { normalizeCustomReminderDate() }
+            }
+            .onChange(of: hasDate) { _, newValue in
+                if !newValue && hours == 0 { hours = 24 }
+            }
             .onChange(of: categoryID) { _, _ in
                 if isReminderCategory {
                     endDate = date
@@ -2098,7 +2143,13 @@ struct EntryEditor: View {
             endDate = anchor.endDate ?? date.addingTimeInterval(3600)
             notes = anchor.notes
             notify = anchor.reminderEnabled
-            hours = anchor.reminderHours
+            if let savedReminderDate = anchor.reminderDate {
+                hours = 0
+                customReminderDate = savedReminderDate
+            } else {
+                hours = anchor.reminderHours
+                customReminderDate = Date().addingTimeInterval(3600)
+            }
             recurrence = isRecurringScope ? (anchor.recurrenceFrequency ?? "Mai") : "Mai"
 
             switch editScope {
@@ -2115,8 +2166,10 @@ struct EntryEditor: View {
             endDate = defaultDate.addingTimeInterval(3600)
             recurrenceEnd = Calendar.current.date(byAdding: .year, value: 1, to: defaultDate) ?? defaultDate
             recurrence = "Mai"
+            customReminderDate = Date().addingTimeInterval(3600)
         }
         recurrenceEndManuallyChanged = false
+        if hours == 0 { normalizeCustomReminderDate() }
     }
 
     private func detachFromApple(_ item: CalendarEntry) -> CalendarEntry {
@@ -2161,6 +2214,7 @@ struct EntryEditor: View {
             updated.notes = notes
             updated.reminderEnabled = notify
             updated.reminderHours = hours
+            updated.reminderDate = notify && hours == 0 ? customReminderDate : nil
             updated.needsReview = false
             replacements[index] = updated
         }
@@ -2263,6 +2317,9 @@ struct EntryEditor: View {
             occurrence.notes = notes
             occurrence.reminderEnabled = notify
             occurrence.reminderHours = hours
+            occurrence.reminderDate = notify && hours == 0
+                ? newStart.addingTimeInterval(customReminderDate.timeIntervalSince(date))
+                : nil
             occurrence.recurrenceGroupID = targetGroupForOccurrences
             occurrence.recurrenceSeriesID = permanentSeriesID
             occurrence.recurrenceFrequency = recurrence == "Mai" ? nil : recurrence
@@ -2374,6 +2431,7 @@ struct EntryEditor: View {
             notes: notes,
             reminderEnabled: notify,
             reminderHours: hours,
+            reminderDate: notify && hours == 0 ? customReminderDate : nil,
             completed: entry?.completed ?? false,
             sourceIdentifier: importedAppleEvent ? nil : entry?.sourceIdentifier,
             sourceKind: importedAppleEvent ? nil : entry?.sourceKind,
@@ -2411,6 +2469,9 @@ struct EntryEditor: View {
                 notes: base.notes,
                 reminderEnabled: base.reminderEnabled,
                 reminderHours: base.reminderHours,
+                reminderDate: base.reminderDate.map {
+                    occurrenceDate.addingTimeInterval($0.timeIntervalSince(date))
+                },
                 completed: occurrenceDate == date ? base.completed : false,
                 recurrenceGroupID: groupID,
                 recurrenceSeriesID: groupID,
