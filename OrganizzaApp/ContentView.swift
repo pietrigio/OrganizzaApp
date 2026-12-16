@@ -1200,7 +1200,6 @@ private struct WeeklyHorizontalCalendarGrid: View {
                     Text(String(format: "%02d:00", section * 3))
                         .font(.system(size: 10, weight: .medium, design: .rounded))
                         .foregroundStyle(palette.secondary)
-                        .frame(width: hourWidth * 3, height: headerHeight, alignment: .top)
                         .padding(.top, 3)
                 }
                 .frame(width: hourWidth * 3, height: headerHeight)
