@@ -19,6 +19,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     var notes = ""
     var reminderEnabled = false
     var reminderHours = 24
+    var reminderDate: Date? = nil
     var completed = false
     var sourceIdentifier: String? = nil
     var sourceKind: String? = nil
@@ -180,8 +181,8 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     }
     private func schedule(_ entry: CalendarEntry) {
         guard entry.reminderEnabled, let date = entry.date else { return }
-        let fire = date.addingTimeInterval(-Double(entry.reminderHours * 3600))
-        guard fire > Date() else { return }
+        let fire = entry.reminderDate ?? date.addingTimeInterval(-Double(entry.reminderHours * 3600))
+        guard fire > Date(), fire < date else { return }
         let content = UNMutableNotificationContent(); content.title = entry.title; content.body = "Hai un impegno in programma."; content.sound = .default
         let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: fire)
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: entry.id.uuidString, content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
@@ -1187,22 +1188,20 @@ private struct WeeklyHorizontalCalendarGrid: View {
 
     private var timeRuler: some View {
         HStack(spacing: 0) {
-            ForEach(0..<8, id: \.self) { section in
-                ZStack(alignment: .top) {
-                    HStack(spacing: 0) {
-                        ForEach(0..<3, id: \.self) { hourInSection in
-                            let hour = section * 3 + hourInSection
-                            Rectangle()
-                                .fill(palette.border.opacity(hour.isMultiple(of: 3) ? 0.9 : 0.45))
-                                .frame(width: hourWidth, height: headerHeight)
-                        }
+            ForEach(0..<24, id: \.self) { hour in
+                ZStack {
+                    Rectangle()
+                        .fill(palette.border.opacity(hour.isMultiple(of: 3) ? 0.9 : 0.45))
+                    if hour.isMultiple(of: 3) {
+                        Text(String(format: "%02d:00", hour))
+                            .font(.system(size: 9, weight: .medium, design: .rounded))
+                            .foregroundStyle(palette.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     }
-                    Text(String(format: "%02d:00", section * 3))
-                        .font(.system(size: 10, weight: .medium, design: .rounded))
-                        .foregroundStyle(palette.secondary)
-                        .padding(.top, 3)
                 }
-                .frame(width: hourWidth * 3, height: headerHeight)
+                .frame(width: hourWidth, height: headerHeight)
             }
         }
         .frame(width: timelineWidth, height: headerHeight, alignment: .leading)
@@ -1516,54 +1515,37 @@ private struct HourlyCalendarGrid: View {
 
     private func dayColumn(for date: Date, width: CGFloat) -> some View {
         let segments = makeSegments(for: date)
-        return GeometryReader { geometry in
-            ZStack(alignment: .topLeading) {
-                VStack(spacing: 0) {
-                    ForEach(0..<24, id: \.self) { hour in
-                        Rectangle()
-                            .fill(palette.border.opacity(hour.isMultiple(of: 3) ? 0.95 : 0.48))
-                            .frame(height: hour.isMultiple(of: 3) ? 0.9 : 0.55)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .frame(height: hourHeight, alignment: .top)
-                    }
-                    Rectangle().fill(palette.border).frame(height: 0.8)
+        return ZStack(alignment: .topLeading) {
+            VStack(spacing: 0) {
+                ForEach(0..<24, id: \.self) { hour in
+                    Rectangle()
+                        .fill(palette.border.opacity(hour.isMultiple(of: 3) ? 0.95 : 0.48))
+                        .frame(height: hour.isMultiple(of: 3) ? 0.9 : 0.55)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: hourHeight, alignment: .top)
                 }
-                .frame(width: geometry.size.width, height: timelineHeight, alignment: .topLeading)
-
-                ForEach(segments) { segment in
-                    let laneWidth = geometry.size.width / CGFloat(segment.laneCount)
-                    let cardWidth = max(20, laneWidth - 4)
-                    let cardHeight = eventHeight(for: segment)
-                    eventCard(segment)
-                        .frame(width: cardWidth, height: cardHeight, alignment: .topLeading)
-                        .background(
-                            eventColor(for: segment).opacity(palette.dark ? 0.38 : 0.20)
-                        )
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(eventColor(for: segment).opacity(0.75), lineWidth: 0.8)
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .position(
-                            x: CGFloat(segment.laneIndex) * laneWidth + laneWidth / 2,
-                            y: CGFloat(segment.startMinute / 60) * hourHeight + cardHeight / 2
-                        )
-                        .zIndex(Double(segment.laneIndex + 1))
-                }
+                Rectangle().fill(palette.border).frame(height: 0.8)
             }
-            .frame(width: geometry.size.width, height: timelineHeight, alignment: .topLeading)
-            .clipped()
+
+            ForEach(segments) { segment in
+                eventCard(segment)
+                    .frame(
+                        width: max(20, width / CGFloat(segment.laneCount) - 4),
+                        height: eventHeight(for: segment),
+                        alignment: .topLeading
+                    )
+                    .offset(
+                        x: CGFloat(segment.laneIndex) * width / CGFloat(segment.laneCount) + 2,
+                        y: CGFloat(segment.startMinute / 60) * hourHeight
+                    )
+                    .zIndex(Double(segment.laneIndex + 1))
+            }
         }
-        .frame(width: width, height: timelineHeight)
+        .frame(width: width, height: timelineHeight, alignment: .topLeading)
         .overlay(alignment: .trailing) {
             Rectangle().fill(palette.border).frame(width: 0.7)
         }
-    }
-
-    private func minuteOfDay(_ date: Date) -> Double {
-        let components = Calendar.current.dateComponents([.hour, .minute, .second], from: date)
-        return Double((components.hour ?? 0) * 60 + (components.minute ?? 0))
-            + Double(components.second ?? 0) / 60
+        .clipped()
     }
 
     private func makeSegments(for date: Date) -> [TimeGridSegment] {
@@ -1581,7 +1563,7 @@ private struct HourlyCalendarGrid: View {
 
             if isPoint {
                 guard start >= dayStart && start < dayEnd else { continue }
-                let minute = minuteOfDay(start)
+                let minute = max(0, min(1439.0, start.timeIntervalSince(dayStart) / 60))
                 raw.append(RawTimeGridItem(
                     entry: entry,
                     startMinute: minute,
@@ -1593,8 +1575,8 @@ private struct HourlyCalendarGrid: View {
                 guard start < dayEnd && savedEnd > dayStart else { continue }
                 let clippedStart = max(start, dayStart)
                 let clippedEnd = min(savedEnd, dayEnd)
-                let startMinute = clippedStart <= dayStart ? 0 : minuteOfDay(clippedStart)
-                let endMinute = clippedEnd >= dayEnd ? 1440 : max(startMinute, minuteOfDay(clippedEnd))
+                let startMinute = max(0, min(1439.0, clippedStart.timeIntervalSince(dayStart) / 60))
+                let endMinute = max(startMinute, min(1440.0, clippedEnd.timeIntervalSince(dayStart) / 60))
                 raw.append(RawTimeGridItem(
                     entry: entry,
                     startMinute: startMinute,
@@ -1660,18 +1642,16 @@ private struct HourlyCalendarGrid: View {
         return max(16, CGFloat((segment.endMinute - segment.startMinute) / 60) * hourHeight)
     }
 
-    private func eventColor(for segment: TimeGridSegment) -> Color {
-        let category = categories.first(where: { $0.id == segment.entry.categoryID })
-        return Color(hex: category?.hex ?? "8B929B")
-    }
-
     private func eventCard(_ segment: TimeGridSegment) -> some View {
+        let category = categories.first(where: { $0.id == segment.entry.categoryID })
+        let color = Color(hex: category?.hex ?? "8B929B")
         let height = eventHeight(for: segment)
         return VStack(alignment: .leading, spacing: 2) {
             Text(segment.entry.title)
                 .font(.system(size: isWeekly ? 10 : 12, weight: .semibold))
                 .foregroundStyle(palette.primary)
                 .lineLimit(height >= 46 ? 2 : 1)
+                .fixedSize(horizontal: false, vertical: false)
             if height >= 38 {
                 Text(segmentTimeText(segment))
                     .font(.system(size: isWeekly ? 8 : 10, weight: .medium, design: .rounded))
@@ -1681,6 +1661,9 @@ private struct HourlyCalendarGrid: View {
         }
         .padding(.horizontal, 4)
         .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(color.opacity(palette.dark ? 0.38 : 0.20), in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(color.opacity(0.75), lineWidth: 0.8))
         .opacity(segment.entry.completed ? 0.58 : 1)
         .contentShape(Rectangle())
         .onTapGesture {
@@ -1940,6 +1923,7 @@ struct EntryEditor: View {
     @State private var notes = ""
     @State private var notify = true
     @State private var hours = 24
+    @State private var customReminderDate = Date().addingTimeInterval(3600)
     @State private var recurrence = "Mai"
     @State private var recurrenceEnd = Calendar.current.date(byAdding: .year, value: 1, to: Date()) ?? Date()
     @State private var recurrenceEndManuallyChanged = false
@@ -1958,6 +1942,22 @@ struct EntryEditor: View {
             return false
         }
         return category.name.localizedCaseInsensitiveCompare("Promemoria") == .orderedSame
+    }
+
+    private var customReminderRange: ClosedRange<Date>? {
+        guard hasDate else { return nil }
+        let earliest = Date().addingTimeInterval(60)
+        let latest = date.addingTimeInterval(-60)
+        guard earliest <= latest else { return nil }
+        return earliest...latest
+    }
+
+    private func normalizeCustomReminderDate() {
+        guard let range = customReminderRange else {
+            if hours == 0 { hours = 24 }
+            return
+        }
+        customReminderDate = min(max(customReminderDate, range.lowerBound), range.upperBound)
     }
 
     private var scopedEntries: [CalendarEntry] {
@@ -2071,8 +2071,26 @@ struct EntryEditor: View {
                         Picker("Anticipo", selection: $hours) {
                             Text("1 ora").tag(1)
                             Text("24 ore").tag(24)
-                            Text("48 ore").tag(48)
                             Text("1 settimana").tag(168)
+                            Text("Data e ora personalizzate").tag(0)
+                                .disabled(customReminderRange == nil)
+                        }
+                        if hours == 0 {
+                            if let range = customReminderRange {
+                                DatePicker(
+                                    "Avvisami il",
+                                    selection: $customReminderDate,
+                                    in: range,
+                                    displayedComponents: [.date, .hourAndMinute]
+                                )
+                                Text("Scegli un momento successivo a ora e precedente all'inizio dell'evento.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("Per un anticipo personalizzato, l'evento deve iniziare almeno un minuto da adesso.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -2089,6 +2107,15 @@ struct EntryEditor: View {
                 }
             }
             .onAppear { load() }
+            .onChange(of: date) { _, _ in
+                if hours == 0 { normalizeCustomReminderDate() }
+            }
+            .onChange(of: hours) { _, newValue in
+                if newValue == 0 { normalizeCustomReminderDate() }
+            }
+            .onChange(of: hasDate) { _, newValue in
+                if !newValue && hours == 0 { hours = 24 }
+            }
             .onChange(of: categoryID) { _, _ in
                 if isReminderCategory {
                     endDate = date
@@ -2116,7 +2143,13 @@ struct EntryEditor: View {
             endDate = anchor.endDate ?? date.addingTimeInterval(3600)
             notes = anchor.notes
             notify = anchor.reminderEnabled
-            hours = anchor.reminderHours
+            if let savedReminderDate = anchor.reminderDate {
+                hours = 0
+                customReminderDate = savedReminderDate
+            } else {
+                hours = anchor.reminderHours
+                customReminderDate = Date().addingTimeInterval(3600)
+            }
             recurrence = isRecurringScope ? (anchor.recurrenceFrequency ?? "Mai") : "Mai"
 
             switch editScope {
@@ -2133,8 +2166,10 @@ struct EntryEditor: View {
             endDate = defaultDate.addingTimeInterval(3600)
             recurrenceEnd = Calendar.current.date(byAdding: .year, value: 1, to: defaultDate) ?? defaultDate
             recurrence = "Mai"
+            customReminderDate = Date().addingTimeInterval(3600)
         }
         recurrenceEndManuallyChanged = false
+        if hours == 0 { normalizeCustomReminderDate() }
     }
 
     private func detachFromApple(_ item: CalendarEntry) -> CalendarEntry {
@@ -2179,6 +2214,7 @@ struct EntryEditor: View {
             updated.notes = notes
             updated.reminderEnabled = notify
             updated.reminderHours = hours
+            updated.reminderDate = notify && hours == 0 ? customReminderDate : nil
             updated.needsReview = false
             replacements[index] = updated
         }
@@ -2281,6 +2317,9 @@ struct EntryEditor: View {
             occurrence.notes = notes
             occurrence.reminderEnabled = notify
             occurrence.reminderHours = hours
+            occurrence.reminderDate = notify && hours == 0
+                ? newStart.addingTimeInterval(customReminderDate.timeIntervalSince(date))
+                : nil
             occurrence.recurrenceGroupID = targetGroupForOccurrences
             occurrence.recurrenceSeriesID = permanentSeriesID
             occurrence.recurrenceFrequency = recurrence == "Mai" ? nil : recurrence
@@ -2361,6 +2400,9 @@ struct EntryEditor: View {
 
     private func save() {
         guard let categoryID else { return }
+        if notify && hours == 0 {
+            normalizeCustomReminderDate()
+        }
         if let entry, entry.recurrenceGroupID != nil {
             var didSave = true
             switch editScope {
@@ -2392,6 +2434,7 @@ struct EntryEditor: View {
             notes: notes,
             reminderEnabled: notify,
             reminderHours: hours,
+            reminderDate: notify && hours == 0 ? customReminderDate : nil,
             completed: entry?.completed ?? false,
             sourceIdentifier: importedAppleEvent ? nil : entry?.sourceIdentifier,
             sourceKind: importedAppleEvent ? nil : entry?.sourceKind,
@@ -2429,6 +2472,9 @@ struct EntryEditor: View {
                 notes: base.notes,
                 reminderEnabled: base.reminderEnabled,
                 reminderHours: base.reminderHours,
+                reminderDate: base.reminderDate.map {
+                    occurrenceDate.addingTimeInterval($0.timeIntervalSince(date))
+                },
                 completed: occurrenceDate == date ? base.completed : false,
                 recurrenceGroupID: groupID,
                 recurrenceSeriesID: groupID,
