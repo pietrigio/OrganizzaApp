@@ -1237,6 +1237,12 @@ private struct WeeklyHorizontalCalendarGrid: View {
         .clipped()
     }
 
+    private func minuteOfDay(_ date: Date) -> Double {
+        let components = Calendar.current.dateComponents([.hour, .minute, .second], from: date)
+        return Double((components.hour ?? 0) * 60 + (components.minute ?? 0))
+            + Double(components.second ?? 0) / 60
+    }
+
     private func makeDayLayout(for date: Date) -> WeeklyTimelineDay {
         let calendar = Calendar.current
         let dayStart = calendar.startOfDay(for: date)
