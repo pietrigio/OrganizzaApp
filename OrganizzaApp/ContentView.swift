@@ -2400,6 +2400,9 @@ struct EntryEditor: View {
 
     private func save() {
         guard let categoryID else { return }
+        if notify && hours == 0 {
+            normalizeCustomReminderDate()
+        }
         if let entry, entry.recurrenceGroupID != nil {
             var didSave = true
             switch editScope {
