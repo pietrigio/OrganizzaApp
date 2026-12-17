@@ -838,7 +838,13 @@ struct ContentView: View {
     }
 
     private func totalEntryRow(_ entry: CalendarEntry) -> some View {
-        HStack(alignment: .center, spacing: 10) {
+        let dateText: String = {
+            guard let date = entry.date else { return "Senza data" }
+            return entry.isAllDay == true
+                ? date.formatted(date: .abbreviated, time: .omitted)
+                : date.formatted(date: .abbreviated, time: .shortened)
+        }()
+        return HStack(alignment: .center, spacing: 10) {
             RoundedRectangle(cornerRadius: 3)
                 .fill(Color(hex: store.category(entry).hex))
                 .frame(width: 4, height: 38)
@@ -848,12 +854,7 @@ struct ContentView: View {
                     .foregroundStyle(p.primary)
                     .multilineTextAlignment(.leading)
                 HStack(spacing: 7) {
-                    Text({
-                        guard let date = entry.date else { return "Senza data" }
-                        return entry.isAllDay == true
-                            ? date.formatted(date: .abbreviated, time: .omitted)
-                            : date.formatted(date: .abbreviated, time: .shortened)
-                    }())
+                    Text(dateText)
                     Text("·")
                     Text(store.category(entry).name)
                     if entry.completed { Text("· Completato") }
