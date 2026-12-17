@@ -1292,7 +1292,10 @@ private struct WeeklyHorizontalCalendarGrid: View {
         let allDayEntries = entries.filter { entry in
             guard entry.isAllDay == true, let start = entry.date else { return false }
             let startOfEvent = calendar.startOfDay(for: start)
-            let endOfEvent = entry.endDate ?? (calendar.date(byAdding: .day, value: 1, to: startOfEvent) ?? startOfEvent)
+            let fallbackEnd = calendar.date(byAdding: .day, value: 1, to: startOfEvent) ?? startOfEvent
+            let endOfEvent = (entry.endDate ?? fallbackEnd) > startOfEvent
+                ? (entry.endDate ?? fallbackEnd)
+                : fallbackEnd
             return startOfEvent < dayEnd && endOfEvent > dayStart
         }.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
 
@@ -1634,7 +1637,10 @@ private struct HourlyCalendarGrid: View {
         return entries.filter { entry in
             guard entry.isAllDay == true, let start = entry.date else { return false }
             let startOfEvent = calendar.startOfDay(for: start)
-            let endOfEvent = entry.endDate ?? (calendar.date(byAdding: .day, value: 1, to: startOfEvent) ?? startOfEvent)
+            let fallbackEnd = calendar.date(byAdding: .day, value: 1, to: startOfEvent) ?? startOfEvent
+            let endOfEvent = (entry.endDate ?? fallbackEnd) > startOfEvent
+                ? (entry.endDate ?? fallbackEnd)
+                : fallbackEnd
             return startOfEvent < dayEnd && endOfEvent > dayStart
         }.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
     }
