@@ -56,6 +56,20 @@ private struct SiriAgendaDateRange {
 
 private enum AgendaSiriAnswer {
     private static let italianLocale = Locale(identifier: "it_IT")
+    private static let monthNumbers: [String: Int] = [
+        "gennaio": 1, "gen": 1,
+        "febbraio": 2, "feb": 2,
+        "marzo": 3, "mar": 3,
+        "aprile": 4, "apr": 4,
+        "maggio": 5, "mag": 5,
+        "giugno": 6, "giu": 6,
+        "luglio": 7, "lug": 7,
+        "agosto": 8, "ago": 8,
+        "settembre": 9, "set": 9,
+        "ottobre": 10, "ott": 10,
+        "novembre": 11, "nov": 11,
+        "dicembre": 12, "dic": 12
+    ]
 
     static func make(
         question: String,
@@ -241,6 +255,18 @@ private enum AgendaSiriAnswer {
             return SiriAgendaDateRange(start: currentWeekStart, end: end, label: "Questa settimana")
         }
 
+        if containsPhrase("prossimi sette giorni", in: question)
+            || containsPhrase("prossimi 7 giorni", in: question)
+            || containsPhrase("nei prossimi sette giorni", in: question)
+            || containsPhrase("nei prossimi 7 giorni", in: question) {
+            guard let end = calendar.date(byAdding: .day, value: 7, to: today) else { return nil }
+            return SiriAgendaDateRange(start: today, end: end, label: "Nei prossimi sette giorni")
+        }
+
+        if let weekdayRange = detectWeekday(in: question, today: today, calendar: calendar) {
+            return weekdayRange
+        }
+
         if containsPhrase("prossimo mese", in: question)
             || containsPhrase("mese prossimo", in: question) {
             let currentMonth = calendar.dateInterval(of: .month, for: today)?.start ?? today
@@ -276,31 +302,41 @@ private enum AgendaSiriAnswer {
         return nil
     }
 
+    private static func detectWeekday(
+        in question: String,
+        today: Date,
+        calendar: Calendar
+    ) -> SiriAgendaDateRange? {
+        let weekdays: [(name: String, value: Int)] = [
+            ("domenica", 1), ("lunedi", 2), ("martedi", 3),
+            ("mercoledi", 4), ("giovedi", 5), ("venerdi", 6), ("sabato", 7)
+        ]
+        let todayWeekday = calendar.component(.weekday, from: today)
+        for weekday in weekdays where containsPhrase(weekday.name, in: question) {
+            var offset = (weekday.value - todayWeekday + 7) % 7
+            let explicitlyNext = containsPhrase("prossimo \(weekday.name)", in: question)
+                || containsPhrase("\(weekday.name) prossimo", in: question)
+            if explicitlyNext && offset == 0 { offset = 7 }
+            guard let start = calendar.date(byAdding: .day, value: offset, to: today),
+                  let end = calendar.date(byAdding: .day, value: 1, to: start) else {
+                return nil
+            }
+            return SiriAgendaDateRange(start: start, end: end, label: weekday.name.capitalized)
+        }
+        return nil
+    }
+
     private static func detectExplicitDate(
         in question: String,
         now: Date,
         calendar: Calendar
     ) -> Date? {
-        let months: [String: Int] = [
-            "gennaio": 1, "gen": 1,
-            "febbraio": 2, "feb": 2,
-            "marzo": 3, "mar": 3,
-            "aprile": 4, "apr": 4,
-            "maggio": 5, "mag": 5,
-            "giugno": 6, "giu": 6,
-            "luglio": 7, "lug": 7,
-            "agosto": 8, "ago": 8,
-            "settembre": 9, "set": 9,
-            "ottobre": 10, "ott": 10,
-            "novembre": 11, "nov": 11,
-            "dicembre": 12, "dic": 12
-        ]
         let words = question.split(separator: " ").map(String.init)
         guard words.count >= 2 else { return nil }
 
         for index in 0..<(words.count - 1) {
             guard let day = Int(words[index]),
-                  let month = months[words[index + 1]],
+                  let month = monthNumbers[words[index + 1]],
                   (1...31).contains(day) else {
                 continue
             }
@@ -350,10 +386,10 @@ private enum AgendaSiriAnswer {
         }
 
         if let dateRange, dateRange.label.hasPrefix("Il ") {
-            let words = query.split(separator: " ")
-            if words.count >= 2, let day = Int(words[words.count - 2]), day > 0 {
-                query = words.dropLast(2).joined(separator: " ")
-            }
+            let monthWords = Set(monthNumbers.keys)
+            query = query.split(separator: " ").map(String.init).filter {
+                Int($0) == nil && !monthWords.contains($0) && $0 != "il"
+            }.joined(separator: " ")
         }
 
         let prefixes = [
@@ -374,7 +410,9 @@ private enum AgendaSiriAnswer {
             "un", "uno", "una", "di", "del", "della", "dei", "degli",
             "in", "nel", "nella", "per", "tutti", "tutte", "prossimo",
             "prossima", "giorno", "giorni", "data", "orario", "ora",
-            "tag", "categoria", "calendario", "organizza", "favore"
+            "tag", "categoria", "calendario", "organizza", "favore",
+            "nella", "nello", "sulla", "sul", "sugli", "alle", "delle",
+            "della", "questo", "questa", "prossimi", "prossime"
         ]
         return query.split(separator: " ").map(String.init)
             .filter { !ignoredWords.contains($0) }
