@@ -7,6 +7,23 @@ struct AppCategory: Identifiable, Codable, Hashable {
     var id = UUID()
     var name: String
     var hex: String
+    var emoji: String? = nil
+
+    var notificationEmoji: String {
+        if let emoji, !emoji.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return emoji
+        }
+        let normalized = name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        if normalized.contains("universita") { return "🎓" }
+        if normalized.contains("viagg") { return "✈️" }
+        if normalized.contains("svago") { return "🎉" }
+        if normalized.contains("lavoro") { return "💼" }
+        if normalized.contains("promemoria") { return "🔔" }
+        if normalized.contains("compleann") || normalized.contains("birthday") { return "🎂" }
+        if normalized.contains("festivit") || normalized.contains("holiday") { return "🎊" }
+        if normalized.contains("personal") { return "👤" }
+        return "📅"
+    }
 }
 
 struct CalendarEntry: Identifiable, Codable, Hashable {
@@ -110,7 +127,124 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         if let data = try? JSONEncoder().encode(categories) { UserDefaults.standard.set(data, forKey: categoryKey) }
         if let data = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(data, forKey: entryKey) }
     }
-    func category(_ entry: CalendarEntry) -> AppCategory { categories.first(where: { $0.id == entry.categoryID }) ?? categories.first ?? AppCategory(name: "Altro", hex: "999999") }
+    func category(_ entry: CalendarEntry) -> AppCategory {
+        categories.first(where: { $0.id == entry.categoryID })
+            ?? categories.first
+            ?? AppCategory(name: "Altro", hex: "999999")
+    }
+
+    private func eventDateDescription(_ date: Date, isAllDay: Bool) -> String {
+        let calendar = Calendar.current
+        let dateText: String
+        if calendar.isDateInToday(date) {
+            dateText = "Oggi"
+        } else if calendar.isDateInTomorrow(date) {
+            dateText = "Domani"
+        } else {
+            dateText = date.formatted(
+                Date.FormatStyle(date: .complete, time: .omitted).locale(Locale(identifier: "it_IT"))
+            )
+        }
+        guard !isAllDay else { return "\(dateText) · Tutto il giorno" }
+        let timeText = date.formatted(
+            Date.FormatStyle(date: .omitted, time: .shortened).locale(Locale(identifier: "it_IT"))
+        )
+        return "\(dateText) alle \(timeText)"
+    }
+
+    private func advanceDescription(for entry: CalendarEntry, fireDate: Date) -> String {
+        if entry.reminderDate != nil {
+            let time = fireDate.formatted(
+                Date.FormatStyle(date: .numeric, time: .shortened).locale(Locale(identifier: "it_IT"))
+            )
+            return "Avviso personalizzato · \(time)."
+        }
+        switch entry.reminderHours {
+        case 1: return "Inizia tra 1 ora."
+        case 24: return "Inizia tra 24 ore."
+        case 168: return "Inizia tra una settimana."
+        default:
+            return entry.reminderHours == 1
+                ? "Inizia tra 1 ora."
+                : "Inizia tra \(entry.reminderHours) ore."
+        }
+    }
+
+    private func notificationContent(for entry: CalendarEntry, fireDate: Date) -> UNMutableNotificationContent {
+        let category = category(entry)
+        let content = UNMutableNotificationContent()
+        content.title = "\(category.notificationEmoji) \(entry.title)"
+        if let eventDate = entry.date {
+            content.subtitle = "\(category.name) · \(eventDateDescription(eventDate, isAllDay: entry.isAllDay == true))"
+        } else {
+            content.subtitle = category.name
+        }
+
+        var body = advanceDescription(for: entry, fireDate: fireDate)
+        let note = entry.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !note.isEmpty {
+            let excerpt = String(note.prefix(120))
+            body += "\nNota: \(excerpt)"
+        }
+        content.body = body
+        content.sound = .default
+        content.interruptionLevel = .timeSensitive
+        content.relevanceScore = 1.0
+        content.threadIdentifier = "organizza-category-\(category.id.uuidString)"
+        content.summaryArgument = category.name
+        content.userInfo = ["entryID": entry.id.uuidString]
+        return content
+    }
+
+    private func birthdayRequest(
+        groupID: UUID,
+        entries groupEntries: [CalendarEntry]
+    ) -> (fireDate: Date, request: UNNotificationRequest)? {
+        let birthdays = groupEntries.filter { $0.sourceKind == "birthday" }
+            .sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
+        guard let first = birthdays.first, let birthdayDate = first.date else { return nil }
+
+        let calendar = Calendar.current
+        let monthDay = calendar.dateComponents([.month, .day], from: birthdayDate)
+        guard let month = monthDay.month, let day = monthDay.day,
+              birthdays.allSatisfy({
+                  guard let date = $0.date else { return false }
+                  let components = calendar.dateComponents([.month, .day], from: date)
+                  return components.month == month && components.day == day
+              }) else { return nil }
+
+        var triggerComponents = DateComponents()
+        triggerComponents.calendar = calendar
+        triggerComponents.month = month
+        triggerComponents.day = day
+        triggerComponents.hour = 0
+        triggerComponents.minute = 0
+        triggerComponents.second = 0
+
+        let trigger = UNCalendarNotificationTrigger(dateMatching: triggerComponents, repeats: true)
+        guard let nextFireDate = trigger.nextTriggerDate(), nextFireDate > Date() else { return nil }
+
+        let category = category(first)
+        let personName = first.title.replacingOccurrences(of: "Compleanno di ", with: "")
+        let content = UNMutableNotificationContent()
+        content.title = "🎂 Compleanno di \(personName)"
+        content.subtitle = "\(category.name) · Ogni anno il \(birthdayDate.formatted(Date.FormatStyle(date: .long, time: .omitted).locale(Locale(identifier: "it_IT"))))"
+        content.body = "Oggi è il compleanno di \(personName)!"
+        content.sound = .default
+        content.interruptionLevel = .timeSensitive
+        content.relevanceScore = 1.0
+        content.threadIdentifier = "organizza-birthdays"
+        content.summaryArgument = category.name
+        content.userInfo = ["entryID": first.id.uuidString, "sourceKind": "birthday"]
+
+        let request = UNNotificationRequest(
+            identifier: "organizza-birthday-\(groupID.uuidString)",
+            content: content,
+            trigger: trigger
+        )
+        return (nextFireDate, request)
+    }
+
     func add(_ entry: CalendarEntry) {
         entries.append(entry)
         refreshNotifications()
@@ -216,25 +350,32 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
             grouping: entries.filter { $0.recurrenceGroupID != nil && $0.recurrenceFrequency != nil },
             by: { $0.recurrenceGroupID! }
         )
-        for (groupID, groupEntries) in recurringGroups {
+
+        // I compleanni sono ricorrenze annuali automatiche: una sola richiesta
+        // ripetuta a mezzanotte copre tutti gli anni senza dipendere dagli anticipi.
+        for (groupID, groupEntries) in recurringGroups where groupEntries.contains(where: { $0.sourceKind == "birthday" }) {
+            if let birthday = birthdayRequest(for: groupID, entries: groupEntries) {
+                scheduled.append(birthday)
+                handledEntryIDs.formUnion(groupEntries.map(\.id))
+            }
+        }
+
+        // Le altre serie semplici possono usare un singolo trigger ripetuto.
+        for (groupID, groupEntries) in recurringGroups where !groupEntries.contains(where: { $0.sourceKind == "birthday" }) {
             guard let repeating = repeatingRequest(for: groupID, entries: groupEntries) else { continue }
             scheduled.append(repeating)
             handledEntryIDs.formUnion(groupEntries.map(\.id))
         }
 
-        // Per serie finite o complesse programma progressivamente le prossime
-        // notifiche, in ordine cronologico. Le successive verranno ricaricate
-        // quando l'app torna attiva o quando cambia il calendario.
+        // Per le occorrenze singole e le serie finite programma le prossime
+        // notifiche in ordine cronologico, entro il margine del sistema iOS.
         for entry in entries where entry.reminderEnabled && !handledEntryIDs.contains(entry.id) {
             guard let eventDate = entry.date else { continue }
             let fireDate = entry.reminderDate
                 ?? eventDate.addingTimeInterval(-Double(entry.reminderHours * 3600))
             guard fireDate > now, fireDate < eventDate else { continue }
 
-            let content = UNMutableNotificationContent()
-            content.title = entry.title
-            content.body = "Hai un impegno in programma."
-            content.sound = .default
+            let content = notificationContent(for: entry, fireDate: fireDate)
             let components = Calendar.current.dateComponents(
                 [.year, .month, .day, .hour, .minute],
                 from: fireDate
@@ -323,10 +464,23 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
             return nil
         }
 
+        let category = category(first)
         let content = UNMutableNotificationContent()
-        content.title = first.title
-        content.body = "Hai un impegno in programma."
+        content.title = "\(category.notificationEmoji) \(first.title)"
+        let weekdayText = firstDate.formatted(
+            Date.FormatStyle(date: .omitted, time: .omitted).weekday(.wide).locale(Locale(identifier: "it_IT"))
+        )
+        let eventTime = firstDate.formatted(
+            Date.FormatStyle(date: .omitted, time: .shortened).locale(Locale(identifier: "it_IT"))
+        )
+        content.subtitle = "\(category.name) · Ogni \(weekdayText) alle \(eventTime)"
+        content.body = "Promemoria anticipato di \(first.reminderHours) ore."
         content.sound = .default
+        content.interruptionLevel = .timeSensitive
+        content.relevanceScore = 1.0
+        content.threadIdentifier = "organizza-category-\(category.id.uuidString)"
+        content.summaryArgument = category.name
+        content.userInfo = ["entryID": first.id.uuidString]
         let request = UNNotificationRequest(
             identifier: "organizza-series-\(groupID.uuidString)",
             content: content,
