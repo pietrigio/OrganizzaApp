@@ -159,7 +159,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         return "Inizia \(dateText) alle \(timeFormatter.string(from: eventDate))."
     }
 
-    private func notificationContent(for entry: CalendarEntry, fireDate: Date) -> UNMutableNotificationContent {
+    private func notificationContent(for entry: CalendarEntry) -> UNMutableNotificationContent {
         let category = category(entry)
         let content = UNMutableNotificationContent()
         content.title = "\(category.notificationEmoji) \(entry.title)"
@@ -206,10 +206,6 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         let category = category(first)
         let personName = first.title.replacingOccurrences(of: "Compleanno di ", with: "")
         let content = UNMutableNotificationContent()
-        let birthdayFormatter = DateFormatter()
-        birthdayFormatter.locale = Locale(identifier: "it_IT")
-        birthdayFormatter.dateFormat = "d MMMM"
-        let yearlyDateText = birthdayFormatter.string(from: birthdayDate)
         content.title = "🎂 Compleanno di \(personName)"
         content.body = "Oggi è il compleanno di \(personName)!"
         content.sound = .default
@@ -357,7 +353,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
                 ?? eventDate.addingTimeInterval(-Double(entry.reminderHours * 3600))
             guard fireDate > now, fireDate < eventDate else { continue }
 
-            let content = notificationContent(for: entry, fireDate: fireDate)
+            let content = notificationContent(for: entry)
             let components = Calendar.current.dateComponents(
                 [.year, .month, .day, .hour, .minute],
                 from: fireDate
