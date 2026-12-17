@@ -133,60 +133,39 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
             ?? AppCategory(name: "Altro", hex: "999999")
     }
 
-    private func eventDateDescription(_ date: Date, isAllDay: Bool) -> String {
+    private func eventStartDescription(for entry: CalendarEntry) -> String {
+        guard let eventDate = entry.date else { return "Data da definire." }
+
         let calendar = Calendar.current
         let dateText: String
-        if calendar.isDateInToday(date) {
-            dateText = "Oggi"
-        } else if calendar.isDateInTomorrow(date) {
-            dateText = "Domani"
+        if calendar.isDateInToday(eventDate) {
+            dateText = "oggi"
+        } else if calendar.isDateInTomorrow(eventDate) {
+            dateText = "domani"
         } else {
-            dateText = date.formatted(
-                Date.FormatStyle(date: .complete, time: .omitted).locale(Locale(identifier: "it_IT"))
-            )
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "it_IT")
+            formatter.dateFormat = "EEEE d MMMM"
+            dateText = formatter.string(from: eventDate)
         }
-        guard !isAllDay else { return "\(dateText) · Tutto il giorno" }
-        let timeText = date.formatted(
-            Date.FormatStyle(date: .omitted, time: .shortened).locale(Locale(identifier: "it_IT"))
-        )
-        return "\(dateText) alle \(timeText)"
-    }
 
-    private func advanceDescription(for entry: CalendarEntry, fireDate: Date) -> String {
-        if entry.reminderDate != nil {
-            let time = fireDate.formatted(
-                Date.FormatStyle(date: .numeric, time: .shortened).locale(Locale(identifier: "it_IT"))
-            )
-            return "Avviso personalizzato · \(time)."
+        if entry.isAllDay == true {
+            return "Inizia \(dateText), tutto il giorno."
         }
-        switch entry.reminderHours {
-        case 1: return "Inizia tra 1 ora."
-        case 24: return "Inizia tra 24 ore."
-        case 168: return "Inizia tra una settimana."
-        default:
-            return entry.reminderHours == 1
-                ? "Inizia tra 1 ora."
-                : "Inizia tra \(entry.reminderHours) ore."
-        }
+
+        let timeFormatter = DateFormatter()
+        timeFormatter.locale = Locale(identifier: "it_IT")
+        timeFormatter.timeStyle = .short
+        return "Inizia \(dateText) alle \(timeFormatter.string(from: eventDate))."
     }
 
     private func notificationContent(for entry: CalendarEntry, fireDate: Date) -> UNMutableNotificationContent {
         let category = category(entry)
         let content = UNMutableNotificationContent()
         content.title = "\(category.notificationEmoji) \(entry.title)"
-        if let eventDate = entry.date {
-            content.subtitle = "\(category.name) · \(eventDateDescription(eventDate, isAllDay: entry.isAllDay == true))"
-        } else {
-            content.subtitle = category.name
-        }
-
-        var body = advanceDescription(for: entry, fireDate: fireDate)
-        let note = entry.notes.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !note.isEmpty {
-            let excerpt = String(note.prefix(120))
-            body += "\nNota: \(excerpt)"
-        }
-        content.body = body
+        // La seconda riga (sottotitolo) viene intenzionalmente eliminata.
+        // Il corpo mostra sempre l'inizio reale dell'evento, anche con anticipo personalizzato.
+        content.body = eventStartDescription(for: entry)
         content.sound = .default
         content.interruptionLevel = .timeSensitive
         content.relevanceScore = 1.0
@@ -232,7 +211,6 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         birthdayFormatter.dateFormat = "d MMMM"
         let yearlyDateText = birthdayFormatter.string(from: birthdayDate)
         content.title = "🎂 Compleanno di \(personName)"
-        content.subtitle = "\(category.name) · Ogni anno il \(yearlyDateText)"
         content.body = "Oggi è il compleanno di \(personName)!"
         content.sound = .default
         content.interruptionLevel = .timeSensitive
@@ -479,18 +457,10 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         timeFormatter.locale = Locale(identifier: "it_IT")
         timeFormatter.timeStyle = .short
         let eventTime = timeFormatter.string(from: firstDate)
-        content.subtitle = "\(category.name) · Ogni \(weekdayText) alle \(eventTime)"
-        let advanceText: String
-        switch first.reminderHours {
-        case 1: advanceText = "1 ora"
-        case 24: advanceText = "24 ore"
-        case 168: advanceText = "una settimana"
-        default: advanceText = "\(first.reminderHours) ore"
-        }
-        var body = "Ti avvisiamo \(advanceText) prima dell'impegno."
-        let note = first.notes.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !note.isEmpty { body += "\nNota: \(note.prefix(120))" }
-        content.body = body
+        let recurringDescription = frequency == "Giornaliera"
+            ? "Inizia ogni giorno alle \(eventTime)."
+            : "Inizia ogni \(weekdayText) alle \(eventTime)."
+        content.body = recurringDescription
         content.sound = .default
         content.interruptionLevel = .timeSensitive
         content.relevanceScore = 1.0
