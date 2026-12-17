@@ -1,6 +1,41 @@
 import AppIntents
 import Foundation
 
+struct AgendaQuestionEntity: AppEntity {
+    let id: String
+    let question: String
+
+    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Domanda a Organizza")
+    static var defaultQuery = AgendaQuestionEntityQuery()
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(question)")
+    }
+}
+
+struct AgendaQuestionEntityQuery: EntityStringQuery {
+    func entities(for identifiers: [String]) async throws -> [AgendaQuestionEntity] {
+        identifiers.map { AgendaQuestionEntity(id: $0, question: $0) }
+    }
+
+    func entities(matching string: String) async throws -> [AgendaQuestionEntity] {
+        let cleaned = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return [] }
+        return [AgendaQuestionEntity(id: cleaned, question: cleaned)]
+    }
+
+    func suggestedEntities() async throws -> [AgendaQuestionEntity] {
+        [
+            "dimmi gli eventi che ho oggi",
+            "dimmi gli eventi di questa settimana",
+            "dimmi gli eventi della prossima settimana",
+            "quando ho il dentista",
+            "tutti gli eventi in Viaggi",
+            "tutti gli eventi in Viaggi nella prossima settimana"
+        ].map { AgendaQuestionEntity(id: $0, question: $0) }
+    }
+}
+
 struct AskOrganizzaIntent: AppIntent {
     static var title: LocalizedStringResource = "Chiedi a Organizza"
     static var description = IntentDescription(
@@ -12,14 +47,14 @@ struct AskOrganizzaIntent: AppIntent {
         description: "Chiedi quali impegni hai, quando hai un appuntamento o cosa c'è in un tag.",
         requestValueDialog: "Che cosa vuoi sapere sul tuo calendario?"
     )
-    var question: String
+    var question: AgendaQuestionEntity
 
     static var parameterSummary: some ParameterSummary {
         Summary("Rispondi a \(\.$question)")
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let prompt = question
+        let prompt = question.question
         let answer = await MainActor.run {
             AgendaSiriAnswer.make(
                 question: prompt,
