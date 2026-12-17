@@ -1434,6 +1434,32 @@ private struct WeeklyHorizontalCalendarGrid: View {
     }
 }
 
+private struct AllDayEventChip: View {
+    let entry: CalendarEntry
+    let category: AppCategory
+    let palette: Palette
+    let action: () -> Void
+
+    var body: some View {
+        let color = Color(hex: category.hex)
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(entry.title)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 7)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(color.opacity(palette.dark ? 0.40 : 0.22), in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(color.opacity(0.80), lineWidth: 0.7))
+        }
+        .buttonStyle(.plain)
+        .disabled(entry.isReadOnly)
+    }
+}
+
 private struct RawTimeGridItem: Identifiable {
     let entry: CalendarEntry
     let startMinute: Double
@@ -1469,7 +1495,13 @@ private struct HourlyCalendarGrid: View {
     private let weekColumnWidth: CGFloat = 112
 
     private var timelineHeight: CGFloat { hourHeight * 24 }
-    private var gridHeight: CGFloat { headerHeight + timelineHeight }
+    private var allDayRowCount: Int {
+        dates.map { allDayEntries(for: $0).count }.max() ?? 0
+    }
+    private var allDaySectionHeight: CGFloat {
+        allDayRowCount == 0 ? 0 : CGFloat(allDayRowCount) * 23 + 8
+    }
+    private var gridHeight: CGFloat { headerHeight + allDaySectionHeight + timelineHeight }
     private var hourLabelInterval: Int { isWeekly ? 3 : 1 }
 
     var body: some View {
@@ -1521,6 +1553,38 @@ private struct HourlyCalendarGrid: View {
                     }
                 }
             }
+            if allDayRowCount > 0 {
+                HStack(spacing: 0) {
+                    Text("TUTTO IL GIORNO")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(palette.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(width: gutterWidth, height: allDaySectionHeight)
+                    ForEach(dates, id: \.self) { date in
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(allDayEntries(for: date)) { entry in
+                                AllDayEventChip(
+                                    entry: entry,
+                                    category: categories.first(where: { $0.id == entry.categoryID }) ?? AppCategory(name: "Altro", hex: "8B929B"),
+                                    palette: palette
+                                ) {
+                                    onEntry(entry)
+                                }
+                                .frame(height: 20)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(4)
+                        .frame(width: columnWidth, height: allDaySectionHeight, alignment: .topLeading)
+                        .overlay(alignment: .trailing) {
+                            Rectangle().fill(palette.border).frame(width: 0.7)
+                        }
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(palette.border).frame(height: 0.7)
+                }
+            }
             HStack(alignment: .top, spacing: 0) {
                 hourLabels
                 ForEach(dates, id: \.self) { date in
@@ -1548,6 +1612,18 @@ private struct HourlyCalendarGrid: View {
             }
         }
         .frame(width: gutterWidth, height: timelineHeight, alignment: .top)
+    }
+
+    private func allDayEntries(for date: Date) -> [CalendarEntry] {
+        let calendar = Calendar.current
+        let dayStart = calendar.startOfDay(for: date)
+        guard let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) else { return [] }
+        return entries.filter { entry in
+            guard entry.isAllDay == true, let start = entry.date else { return false }
+            let startOfEvent = calendar.startOfDay(for: start)
+            let endOfEvent = entry.endDate ?? (calendar.date(byAdding: .day, value: 1, to: startOfEvent) ?? startOfEvent)
+            return startOfEvent < dayEnd && endOfEvent > dayStart
+        }.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
     }
 
     private func dayColumn(for date: Date, width: CGFloat) -> some View {
@@ -1592,7 +1668,7 @@ private struct HourlyCalendarGrid: View {
 
         var raw: [RawTimeGridItem] = []
         for entry in entries {
-            guard let start = entry.date else { continue }
+            guard entry.isAllDay != true, let start = entry.date else { continue }
             let savedEnd = entry.endDate ?? start
             let categoryName = categories.first(where: { $0.id == entry.categoryID })?.name ?? ""
             let categoryIsReminder = categoryName.localizedCaseInsensitiveCompare("Promemoria") == .orderedSame
