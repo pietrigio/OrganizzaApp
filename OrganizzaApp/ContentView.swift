@@ -2479,25 +2479,31 @@ struct EntryEditor: View {
 
         let targetGroupForOccurrences = targetGroupID
         let duration = isReminderCategory ? 0 : max(60, endDate.timeIntervalSince(date))
+        let durationDays = allDayDurationDays
         for (index, newStart) in newDates.enumerated() {
+            let occurrenceStart = isAllDay ? Calendar.current.startOfDay(for: newStart) : newStart
+            let occurrenceEnd = isAllDay
+                ? allDayEndDate(from: occurrenceStart, durationDays: durationDays)
+                : occurrenceStart.addingTimeInterval(duration)
             var occurrence = index < targetOriginal.count
                 ? (localizedByID[targetOriginal[index].id] ?? targetOriginal[index])
                 : CalendarEntry(
                     title: title,
                     categoryID: categoryID!,
-                    date: newStart,
-                    endDate: newStart.addingTimeInterval(duration)
+                    date: occurrenceStart,
+                    endDate: occurrenceEnd
                 )
 
             occurrence.title = title.trimmingCharacters(in: .whitespaces)
             occurrence.categoryID = categoryID!
-            occurrence.date = newStart
-            occurrence.endDate = newStart.addingTimeInterval(duration)
+            occurrence.date = occurrenceStart
+            occurrence.endDate = occurrenceEnd
+            occurrence.isAllDay = isAllDay
             occurrence.notes = notes
             occurrence.reminderEnabled = notify
             occurrence.reminderHours = hours
             occurrence.reminderDate = notify && hours == 0
-                ? newStart.addingTimeInterval(customReminderDate.timeIntervalSince(date))
+                ? occurrenceStart.addingTimeInterval(customReminderDate.timeIntervalSince(date))
                 : nil
             occurrence.recurrenceGroupID = targetGroupForOccurrences
             occurrence.recurrenceSeriesID = permanentSeriesID
@@ -2604,12 +2610,22 @@ struct EntryEditor: View {
         }
 
         let groupID = recurrence == "Mai" ? nil : UUID()
+        let savedStartDate = hasDate
+            ? (isAllDay ? Calendar.current.startOfDay(for: date) : date)
+            : nil
+        let savedEndDate: Date? = {
+            guard hasDate, let savedStartDate else { return nil }
+            if isReminderCategory { return savedStartDate }
+            if isAllDay { return allDayEndDate(from: savedStartDate) }
+            return endDate
+        }()
         let base = CalendarEntry(
             id: entry?.id ?? UUID(),
             title: title.trimmingCharacters(in: .whitespaces),
             categoryID: categoryID,
-            date: hasDate ? date : nil,
-            endDate: hasDate ? (isReminderCategory ? date : endDate) : nil,
+            date: savedStartDate,
+            endDate: savedEndDate,
+            isAllDay: hasDate && isAllDay,
             notes: notes,
             reminderEnabled: notify,
             reminderHours: hours,
@@ -2634,25 +2650,33 @@ struct EntryEditor: View {
         }
 
         let duration = isReminderCategory ? 0 : max(60, endDate.timeIntervalSince(date))
+        let durationDays = allDayDurationDays
         for occurrenceDate in makeDates(
-            start: date,
+            start: base.date ?? date,
             until: Calendar.current.date(
                 byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: recurrenceEnd)
             )?.addingTimeInterval(-1) ?? recurrenceEnd,
             frequency: recurrence,
             interval: 1
         ) {
+            let occurrenceStart = isAllDay
+                ? Calendar.current.startOfDay(for: occurrenceDate)
+                : occurrenceDate
+            let occurrenceEnd = isAllDay
+                ? allDayEndDate(from: occurrenceStart, durationDays: durationDays)
+                : occurrenceStart.addingTimeInterval(duration)
             let occurrence = CalendarEntry(
-                id: occurrenceDate == date ? base.id : UUID(),
+                id: occurrenceDate == (base.date ?? date) ? base.id : UUID(),
                 title: base.title,
                 categoryID: base.categoryID,
-                date: occurrenceDate,
-                endDate: occurrenceDate.addingTimeInterval(duration),
+                date: occurrenceStart,
+                endDate: occurrenceEnd,
+                isAllDay: base.isAllDay,
                 notes: base.notes,
                 reminderEnabled: base.reminderEnabled,
                 reminderHours: base.reminderHours,
                 reminderDate: base.reminderDate.map {
-                    occurrenceDate.addingTimeInterval($0.timeIntervalSince(date))
+                    occurrenceStart.addingTimeInterval($0.timeIntervalSince(base.date ?? date))
                 },
                 completed: occurrenceDate == date ? base.completed : false,
                 recurrenceGroupID: groupID,
