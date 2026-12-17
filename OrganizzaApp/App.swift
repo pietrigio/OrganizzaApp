@@ -53,7 +53,7 @@ final class OrganizzaAppDelegate: NSObject, UIApplicationDelegate, UNUserNotific
         }
     }
 
-    func userNotificationCenter(
+    nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
