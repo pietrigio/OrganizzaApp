@@ -30,5 +30,13 @@
     <array>
         <string>UIInterfaceOrientationPortrait</string>
     </array>
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array>
+        <string>it.personal.organizza.notification-refresh</string>
+    </array>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>fetch</string>
+    </array>
 </dict>
 </plist>
