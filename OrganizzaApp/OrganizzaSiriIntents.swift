@@ -38,6 +38,7 @@ struct AgendaQuestionEntityQuery: EntityStringQuery {
 
 struct AskOrganizzaIntent: AppIntent {
     static var title: LocalizedStringResource = "Chiedi a Organizza"
+    static var openAppWhenRun: Bool = true
     static var description = IntentDescription(
         "Consulta gli impegni di Organizza per data, titolo, categoria e ricorrenze."
     )
@@ -55,15 +56,31 @@ struct AskOrganizzaIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let prompt = question.question
-        let answer = await MainActor.run {
-            AgendaSiriAnswer.make(
-                question: prompt,
-                entries: CalendarStore.shared.entries,
-                categories: CalendarStore.shared.categories,
-                now: Date()
+
+        // Legge esplicitamente lo snapshot persistito da Organizza.
+        // Non interroga EventKit, Apple Calendar o Apple Reminders.
+        let snapshot = await MainActor.run { () -> ([CalendarEntry], [AppCategory]) in
+            let defaults = UserDefaults.standard
+            let decoder = JSONDecoder()
+
+            let savedEntries = defaults.data(forKey: "organizza.entries")
+                .flatMap { try? decoder.decode([CalendarEntry].self, from: $0) }
+            let savedCategories = defaults.data(forKey: "organizza.categories")
+                .flatMap { try? decoder.decode([AppCategory].self, from: $0) }
+
+            return (
+                savedEntries ?? CalendarStore.shared.entries,
+                savedCategories ?? CalendarStore.shared.categories
             )
         }
-        return .result(dialog: IntentDialog("\(answer)"))
+
+        let answer = AgendaSiriAnswer.make(
+            question: prompt,
+            entries: snapshot.0,
+            categories: snapshot.1,
+            now: Date()
+        )
+        return .result(dialog: IntentDialog("Organizza dice: \(answer)"))
     }
 }
 
@@ -75,7 +92,9 @@ struct OrganizzaAppShortcuts: AppShortcutsProvider {
                 "In \(.applicationName), \(\.$question)",
                 "Chiedi a \(.applicationName) \(\.$question)",
                 "Con \(.applicationName), \(\.$question)",
-                "Usa \(.applicationName) per \(\.$question)"
+                "Usa \(.applicationName) per \(\.$question)",
+                "Chiedi a \(.applicationName)",
+                "Consulta \(.applicationName)"
             ],
             shortTitle: "Chiedi a Organizza",
             systemImageName: "calendar"
