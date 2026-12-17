@@ -196,6 +196,12 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         }
     }
 
+    func refreshNotificationsImmediately() {
+        notificationRefreshTask?.cancel()
+        notificationRefreshTask = nil
+        rebuildScheduledNotifications()
+    }
+
     private func rebuildScheduledNotifications() {
         let center = UNUserNotificationCenter.current()
         center.removeAllPendingNotificationRequests()
