@@ -1258,7 +1258,7 @@ private struct WeeklyHorizontalCalendarGrid: View {
                         .frame(width: segmentWidth(segment), height: eventHeight)
                         .offset(
                             x: segmentX(segment),
-                            y: 5 + day.allDayHeight + CGFloat(segment.lane) * (eventHeight + laneSpacing)
+                            y: 5 + CGFloat(segment.lane) * (eventHeight + laneSpacing)
                         )
                 }
             }
