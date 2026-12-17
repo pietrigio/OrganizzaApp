@@ -2037,6 +2037,7 @@ struct EntryEditor: View {
     @State private var notify = true
     @State private var hours = 24
     @State private var customReminderDate = Date().addingTimeInterval(3600)
+    @State private var isAllDay = false
     @State private var recurrence = "Mai"
     @State private var recurrenceEnd = Calendar.current.date(byAdding: .year, value: 1, to: Date()) ?? Date()
     @State private var recurrenceEndManuallyChanged = false
@@ -2055,6 +2056,50 @@ struct EntryEditor: View {
             return false
         }
         return category.name.localizedCaseInsensitiveCompare("Promemoria") == .orderedSame
+    }
+
+    private var allDayDurationDays: Int {
+        let calendar = Calendar.current
+        let start = calendar.startOfDay(for: date)
+        let end = calendar.startOfDay(for: endDate)
+        return max(1, calendar.dateComponents([.day], from: start, to: end).day ?? 1)
+    }
+
+    private func allDayEndDate(from start: Date, durationDays: Int? = nil) -> Date {
+        let days = max(1, durationDays ?? allDayDurationDays)
+        return Calendar.current.date(byAdding: .day, value: days, to: Calendar.current.startOfDay(for: start))
+            ?? Calendar.current.startOfDay(for: start).addingTimeInterval(Double(days) * 86400)
+    }
+
+    private func setAllDay(_ enabled: Bool) {
+        guard enabled != isAllDay else { return }
+        let oldDate = date
+        let calendar = Calendar.current
+        if enabled {
+            date = calendar.startOfDay(for: date)
+            endDate = calendar.date(byAdding: .day, value: 1, to: date) ?? date.addingTimeInterval(86400)
+        } else {
+            date = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: date) ?? date
+            endDate = date.addingTimeInterval(3600)
+        }
+        isAllDay = enabled
+        if !recurrenceEndManuallyChanged {
+            recurrenceEnd = applyingCalendarDelta(recurrenceEnd, from: oldDate, to: date)
+        }
+        if hours == 0 { normalizeCustomReminderDate() }
+    }
+
+    private func setAllDayDate(_ selectedDate: Date) {
+        let calendar = Calendar.current
+        let oldStart = calendar.startOfDay(for: date)
+        let newStart = calendar.startOfDay(for: selectedDate)
+        let durationDays = allDayDurationDays
+        if !recurrenceEndManuallyChanged {
+            recurrenceEnd = applyingCalendarDelta(recurrenceEnd, from: oldStart, to: newStart)
+        }
+        date = newStart
+        endDate = allDayEndDate(from: newStart, durationDays: durationDays)
+        if hours == 0 { normalizeCustomReminderDate() }
     }
 
     private var customReminderRange: ClosedRange<Date>? {
@@ -2114,6 +2159,12 @@ struct EntryEditor: View {
                     }
                     Toggle("Con data e orario", isOn: $hasDate)
                         .disabled(isRecurringScope)
+                    if hasDate && !isReminderCategory {
+                        Toggle("Tutto il giorno", isOn: Binding(
+                            get: { isAllDay },
+                            set: { setAllDay($0) }
+                        ))
+                    }
                     if hasDate {
                         if isReminderCategory {
                             DatePicker(
@@ -2129,6 +2180,15 @@ struct EntryEditor: View {
                                     }
                                 ),
                                 displayedComponents: [.date, .hourAndMinute]
+                            )
+                        } else if isAllDay {
+                            DatePicker(
+                                "Data",
+                                selection: Binding(
+                                    get: { date },
+                                    set: { setAllDayDate($0) }
+                                ),
+                                displayedComponents: .date
                             )
                         } else {
                             DatePicker(
@@ -2227,10 +2287,14 @@ struct EntryEditor: View {
                 if newValue == 0 { normalizeCustomReminderDate() }
             }
             .onChange(of: hasDate) { _, newValue in
-                if !newValue && hours == 0 { hours = 24 }
+                if !newValue {
+                    isAllDay = false
+                    if hours == 0 { hours = 24 }
+                }
             }
             .onChange(of: categoryID) { _, _ in
                 if isReminderCategory {
+                    isAllDay = false
                     endDate = date
                 } else if endDate <= date {
                     endDate = date.addingTimeInterval(3600)
@@ -2252,6 +2316,7 @@ struct EntryEditor: View {
             title = anchor.title
             categoryID = anchor.categoryID
             hasDate = anchor.date != nil
+            isAllDay = anchor.isAllDay == true
             date = anchor.date ?? defaultDate
             endDate = anchor.endDate ?? date.addingTimeInterval(3600)
             notes = anchor.notes
@@ -2322,8 +2387,9 @@ struct EntryEditor: View {
             var updated = replacements[index]
             updated.title = title.trimmingCharacters(in: .whitespaces)
             updated.categoryID = categoryID!
-            updated.date = hasDate ? date : nil
-            updated.endDate = hasDate ? (isReminderCategory ? date : endDate) : nil
+            updated.date = hasDate ? (isAllDay ? Calendar.current.startOfDay(for: date) : date) : nil
+            updated.endDate = hasDate ? (isReminderCategory ? date : (isAllDay ? allDayEndDate(from: date) : endDate)) : nil
+            updated.isAllDay = hasDate && isAllDay
             updated.notes = notes
             updated.reminderEnabled = notify
             updated.reminderHours = hours
