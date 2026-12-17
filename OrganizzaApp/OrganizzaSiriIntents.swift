@@ -379,7 +379,11 @@ private enum AgendaSiriAnswer {
             "prossima settimana", "settimana prossima", "questa settimana",
             "settimana corrente", "in settimana", "prossimo mese",
             "mese prossimo", "questo mese", "mese corrente",
-            "dopodomani", "domani", "oggi"
+            "nei prossimi sette giorni", "nei prossimi 7 giorni",
+            "prossimi sette giorni", "prossimi 7 giorni",
+            "dopodomani", "domani", "oggi",
+            "lunedi", "martedi", "mercoledi", "giovedi",
+            "venerdi", "sabato", "domenica"
         ]
         for phrase in phrasesToRemove {
             query = query.replacingOccurrences(of: phrase, with: " ")
@@ -412,7 +416,9 @@ private enum AgendaSiriAnswer {
             "prossima", "giorno", "giorni", "data", "orario", "ora",
             "tag", "categoria", "calendario", "organizza", "favore",
             "nella", "nello", "sulla", "sul", "sugli", "alle", "delle",
-            "della", "questo", "questa", "prossimi", "prossime"
+            "della", "questo", "questa", "prossimi", "prossime",
+            "dammi", "elencami", "trovami", "fammi", "vedere", "dici",
+            "sapere", "voglio", "quanti", "quante", "puoi", "i", "le"
         ]
         return query.split(separator: " ").map(String.init)
             .filter { !ignoredWords.contains($0) }
