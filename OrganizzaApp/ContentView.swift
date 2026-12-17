@@ -9,6 +9,13 @@ struct AppCategory: Identifiable, Codable, Hashable {
     var hex: String
     var emoji: String? = nil
 
+    var isSystemManaged: Bool {
+        let normalized = name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["compleanni", "compleanno", "birthday", "birthdays",
+                "festivita", "holiday", "holidays"].contains(normalized)
+    }
+
     var notificationEmoji: String {
         if let emoji, !emoji.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return emoji
@@ -2372,6 +2379,18 @@ struct EntryEditor: View {
     @State private var recurrenceEndManuallyChanged = false
     @State private var showNoMatchingOccurrences = false
 
+    private var selectableCategories: [AppCategory] {
+        store.categories.filter { !$0.isSystemManaged }
+    }
+
+    private var currentCategoryIsSystemManaged: Bool {
+        guard let categoryID,
+              let selected = store.categories.first(where: { $0.id == categoryID }) else {
+            return false
+        }
+        return selected.isSystemManaged && entry?.categoryID == selected.id
+    }
+
     private var isRecurringScope: Bool {
         guard entry?.recurrenceGroupID != nil else { return false }
         if case .single = editScope { return false }
@@ -2484,7 +2503,13 @@ struct EntryEditor: View {
                 Section("Dettagli") {
                     TextField("Titolo", text: $title)
                     Picker("Categoria", selection: $categoryID) {
-                        ForEach(store.categories) { Text($0.name).tag(Optional($0.id)) }
+                        ForEach(selectableCategories) { Text($0.name).tag(Optional($0.id)) }
+                        if currentCategoryIsSystemManaged,
+                           let categoryID,
+                           let current = store.categories.first(where: { $0.id == categoryID }) {
+                            Text("\(current.name) · Gestito automaticamente")
+                                .tag(Optional(current.id))
+                        }
                     }
                     Toggle("Con data e orario", isOn: $hasDate)
                         .disabled(isRecurringScope)
@@ -2668,7 +2693,7 @@ struct EntryEditor: View {
                 recurrenceEnd = anchor.recurrenceEnd ?? targets.last?.date ?? date
             }
         } else {
-            categoryID = store.categories.first?.id
+            categoryID = selectableCategories.first?.id
             date = defaultDate
             endDate = defaultDate.addingTimeInterval(3600)
             recurrenceEnd = Calendar.current.date(byAdding: .year, value: 1, to: defaultDate) ?? defaultDate
@@ -2913,7 +2938,11 @@ struct EntryEditor: View {
     }
 
     private func save() {
-        guard let categoryID else { return }
+        guard let categoryID,
+              let selectedCategory = store.categories.first(where: { $0.id == categoryID }),
+              !selectedCategory.isSystemManaged || entry?.categoryID == categoryID else {
+            return
+        }
         if notify && hours == 0 {
             normalizeCustomReminderDate()
         }
