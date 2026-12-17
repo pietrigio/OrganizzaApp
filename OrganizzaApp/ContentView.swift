@@ -1166,6 +1166,16 @@ private struct WeeklyHorizontalCalendarGrid: View {
                 .foregroundStyle(palette.secondary)
                 .frame(width: dateColumnWidth, height: headerHeight)
             ForEach(dayLayouts) { day in
+                if !day.allDayEntries.isEmpty {
+                    Text("TUTTO\nIL GIORNO")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(palette.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(width: dateColumnWidth, height: day.allDayHeight)
+                        .overlay(alignment: .bottom) {
+                            Rectangle().fill(palette.border).frame(height: 0.6)
+                        }
+                }
                 Button { onSelectDate(day.date) } label: {
                     VStack(spacing: 3) {
                         Text(day.date.formatted(.dateTime.weekday(.abbreviated)).uppercased())
@@ -1175,7 +1185,7 @@ private struct WeeklyHorizontalCalendarGrid: View {
                             .font(.system(size: 16, weight: .semibold, design: .rounded))
                             .foregroundStyle(Calendar.current.isDate(day.date, inSameDayAs: selectedDate) ? palette.gold : palette.primary)
                     }
-                    .frame(width: dateColumnWidth, height: day.rowHeight + day.allDayHeight)
+                    .frame(width: dateColumnWidth, height: day.rowHeight)
                     .background(Calendar.current.isDateInToday(day.date) ? palette.gold.opacity(0.10) : .clear)
                     .contentShape(Rectangle())
                 }
@@ -2671,14 +2681,14 @@ struct EntryEditor: View {
                 categoryID: base.categoryID,
                 date: occurrenceStart,
                 endDate: occurrenceEnd,
-                isAllDay: base.isAllDay,
                 notes: base.notes,
                 reminderEnabled: base.reminderEnabled,
                 reminderHours: base.reminderHours,
                 reminderDate: base.reminderDate.map {
                     occurrenceStart.addingTimeInterval($0.timeIntervalSince(base.date ?? date))
                 },
-                completed: occurrenceDate == date ? base.completed : false,
+                isAllDay: base.isAllDay,
+                completed: occurrenceDate == (base.date ?? date) ? base.completed : false,
                 recurrenceGroupID: groupID,
                 recurrenceSeriesID: groupID,
                 recurrenceFrequency: recurrence,
