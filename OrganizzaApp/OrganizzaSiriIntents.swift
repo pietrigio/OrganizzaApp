@@ -139,9 +139,16 @@ private enum AgendaSiriAnswer {
                 results = Array(results.suffix(3))
             }
         } else if dateRange == nil, category != nil {
-            results = results.filter {
-                guard let date = $0.date else { return true }
-                return ($0.endDate ?? date) >= now || date >= now
+            // Senza un periodo esplicito, "tutti gli eventi in Viaggi"
+            // restituisce l'intero tag: prima i prossimi, poi i più recenti passati.
+            results.sort {
+                let leftDate = $0.date ?? .distantFuture
+                let rightDate = $1.date ?? .distantFuture
+                let leftIsUpcoming = leftDate >= now || ($0.endDate ?? leftDate) >= now
+                let rightIsUpcoming = rightDate >= now || ($1.endDate ?? rightDate) >= now
+                if leftIsUpcoming != rightIsUpcoming { return leftIsUpcoming }
+                if leftIsUpcoming { return leftDate < rightDate }
+                return leftDate > rightDate
             }
         }
 
@@ -454,7 +461,7 @@ private enum AgendaSiriAnswer {
             return "\(range.label): \(count) \(count == 1 ? "impegno" : "impegni")."
         }
         if let category {
-            return "Nel tag \(category.name) ho trovato \(count) \(count == 1 ? "impegno futuro" : "impegni futuri")."
+            return "Nel tag \(category.name) ho trovato \(count) \(count == 1 ? "impegno" : "impegni")."
         }
         if !titleQuery.isEmpty {
             return "Ho trovato \(count) \(count == 1 ? "occorrenza" : "occorrenze") di \(titleQuery)."
@@ -471,7 +478,7 @@ private enum AgendaSiriAnswer {
             return "Non risultano impegni \(range.label.lowercased())."
         }
         if let category {
-            return "Non risultano impegni futuri nel tag \(category.name)."
+            return "Non risultano impegni nel tag \(category.name)."
         }
         if !titleQuery.isEmpty {
             return "Non trovo impegni futuri che corrispondano a \(titleQuery)."
