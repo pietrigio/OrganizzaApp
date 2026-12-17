@@ -1,15 +1,17 @@
 import SwiftUI
 import UIKit
 import BackgroundTasks
+import UserNotifications
 
 @MainActor
-final class OrganizzaAppDelegate: NSObject, UIApplicationDelegate {
+final class OrganizzaAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private static let notificationRefreshIdentifier = "it.personal.organizza.notification-refresh"
 
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
         BGTaskScheduler.shared.register(
             forTaskWithIdentifier: Self.notificationRefreshIdentifier,
             using: nil
@@ -49,6 +51,14 @@ final class OrganizzaAppDelegate: NSObject, UIApplicationDelegate {
             CalendarStore.shared.refreshNotificationsImmediately()
             task.setTaskCompleted(success: true)
         }
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
     }
 }
 
