@@ -848,6 +848,9 @@ struct ContentView: View {
                     // il collegamento iniziale delle vecchie serie importate.
                     var repaired = old
                     repaired.sourceIdentifier = identifier
+                    if old.isAllDay == nil {
+                        repaired.isAllDay = event.isAllDay
+                    }
                     if old.recurrenceGroupID == nil, let groupID {
                         repaired.recurrenceGroupID = groupID
                         repaired.recurrenceSeriesID = groupID
@@ -1937,10 +1940,10 @@ struct EventChip: View {
 }
 struct CategoryPill: View { let category: AppCategory; var body: some View { Text(category.name).font(.system(size: 9, weight: .semibold)).padding(.horizontal, 7).padding(.vertical, 3).background(Color(hex: category.hex).opacity(0.17), in: Capsule()).foregroundStyle(Color(hex: category.hex)) } }
 struct EntryRow: View { let entry: CalendarEntry; let category: AppCategory; let p: Palette
-    var body: some View { HStack(spacing: 9) { RoundedRectangle(cornerRadius: 3).fill(Color(hex: category.hex)).frame(width: 4, height: 42); VStack(alignment: .leading, spacing: 4) { Text(entry.title).font(.headline).foregroundStyle(p.primary); Text(entry.date?.formatted(date: .omitted, time: .shortened) ?? "Senza data").font(.caption).foregroundStyle(p.secondary) }; Spacer(); CategoryPill(category: category) }.padding(9).background(p.card, in: RoundedRectangle(cornerRadius: 12)) }
+    var body: some View { HStack(spacing: 9) { RoundedRectangle(cornerRadius: 3).fill(Color(hex: category.hex)).frame(width: 4, height: 42); VStack(alignment: .leading, spacing: 4) { Text(entry.title).font(.headline).foregroundStyle(p.primary); Text(entry.isAllDay == true ? "Tutto il giorno" : (entry.date?.formatted(date: .omitted, time: .shortened) ?? "Senza data")).font(.caption).foregroundStyle(p.secondary) }; Spacer(); CategoryPill(category: category) }.padding(9).background(p.card, in: RoundedRectangle(cornerRadius: 12)) }
 }
 struct CompactRow: View { let entry: CalendarEntry; let category: AppCategory; let p: Palette
-    var body: some View { HStack(alignment: .top, spacing: 6) { RoundedRectangle(cornerRadius: 3).fill(Color(hex: category.hex)).frame(width: 4, height: 42); VStack(alignment: .leading, spacing: 4) { Text(entry.title).font(.system(size: 11, weight: .bold)).foregroundStyle(p.primary).lineLimit(2); if let date = entry.date { Text(date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())).font(.system(size: 9)).foregroundStyle(p.secondary).lineLimit(1) } }; Spacer(minLength: 0); Image(systemName: "chevron.right").font(.caption2).foregroundStyle(p.secondary) }.padding(.vertical, 8) }
+    var body: some View { HStack(alignment: .top, spacing: 6) { RoundedRectangle(cornerRadius: 3).fill(Color(hex: category.hex)).frame(width: 4, height: 42); VStack(alignment: .leading, spacing: 4) { Text(entry.title).font(.system(size: 11, weight: .bold)).foregroundStyle(p.primary).lineLimit(2); if let date = entry.date { Text(entry.isAllDay == true ? date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)) : date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())).font(.system(size: 9)).foregroundStyle(p.secondary).lineLimit(1) } }; Spacer(minLength: 0); Image(systemName: "chevron.right").font(.caption2).foregroundStyle(p.secondary) }.padding(.vertical, 8) }
 }
 struct Tile: View { let title: String; let subtitle: String; let icon: String; let p: Palette; var muted = false
     var body: some View { VStack(alignment: .leading, spacing: 12) { Image(systemName: icon).font(.system(size: 28)).foregroundStyle(muted ? p.secondary : p.gold); Spacer(); Text(title).font(.system(size: 18, weight: .bold, design: .rounded)).foregroundStyle(p.primary); Text(subtitle).font(.caption).foregroundStyle(p.secondary) }.padding(16).frame(maxWidth: .infinity, minHeight: 145, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 21)).overlay(RoundedRectangle(cornerRadius: 21).stroke(p.border, lineWidth: 1)) }
@@ -1987,7 +1990,10 @@ struct ImportReviewView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(item.title).font(.headline)
                                 if let date = item.date {
-                                    Text(date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                                    Text(item.isAllDay == true
+                                         ? date.formatted(date: .abbreviated, time: .omitted)
+                                         : date.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.caption).foregroundStyle(.secondary)
                                 } else {
                                     Text("Senza scadenza").font(.caption).foregroundStyle(.secondary)
                                 }
@@ -2728,9 +2734,22 @@ struct EntryDetail: View {
                     .foregroundStyle(palette.primary)
                 CategoryPill(category: category)
                 if let date = entry.date {
-                    Label(date.formatted(date: .complete, time: .shortened), systemImage: "calendar")
+                    Label(
+                        entry.isAllDay == true
+                            ? date.formatted(date: .complete, time: .omitted)
+                            : date.formatted(date: .complete, time: .shortened),
+                        systemImage: "calendar"
+                    )
                 }
-                if let end = entry.endDate {
+                if entry.isAllDay == true {
+                    Label("Tutto il giorno", systemImage: "sun.max")
+                    if let end = entry.endDate, let start = entry.date {
+                        let lastIncludedDay = Calendar.current.date(byAdding: .day, value: -1, to: end) ?? end
+                        if !Calendar.current.isDate(start, inSameDayAs: lastIncludedDay) {
+                            Label("Fino al \(lastIncludedDay.formatted(date: .complete, time: .omitted))", systemImage: "calendar")
+                        }
+                    }
+                } else if let end = entry.endDate {
                     Label("Fine: \(end.formatted(date: .omitted, time: .shortened))", systemImage: "clock")
                 }
                 if !entry.notes.isEmpty {
