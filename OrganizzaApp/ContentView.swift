@@ -197,7 +197,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     }
 
     private func birthdayRequest(
-        groupID: UUID,
+        for groupID: UUID,
         entries groupEntries: [CalendarEntry]
     ) -> (fireDate: Date, request: UNNotificationRequest)? {
         let birthdays = groupEntries.filter { $0.sourceKind == "birthday" }
@@ -866,7 +866,7 @@ struct ContentView: View {
                 let active = selectedCategories.contains(c.id)
                 HStack(spacing: 5) {
                     Button { if active { selectedCategories.remove(c.id) } else { selectedCategories.insert(c.id) } } label: {
-                        HStack(spacing: 6) { Circle().fill(Color(hex: c.hex)).frame(width: 8, height: 8); Text(c.name).font(.caption.bold()) }
+                        HStack(spacing: 6) { Text(c.notificationEmoji).font(.caption); Text(c.name).font(.caption.bold()) }
                             .padding(.leading, 11).padding(.vertical, 9)
                     }.buttonStyle(.plain).foregroundStyle(p.primary)
                     Button {
@@ -1359,6 +1359,7 @@ struct ContentView: View {
         }
 
         store.persist()
+        store.refreshNotifications()
         if presentReviewAfterCalendarRefresh {
             presentReviewAfterCalendarRefresh = false
             if !isHome && !showImportReview &&
@@ -3185,19 +3186,119 @@ private struct RecurrenceRangePicker: View {
 }
 
 struct CategoryEditor: View {
-    @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let category: AppCategory?; let palette: Palette
-    @State private var name = ""; @State private var hex = "D6A64B"
-    private let colors = ["3988DB","42A878","A875C9","D6A64B","E56A63","8B929B","D98AA7","4FA6A0","E07A5F","F2CC8F","81B29A","3D5A80","9B5DE5","F15BB5","00BBF9","00F5D4","6C757D","C1121F","386641","6A4C93","FF9F1C","2A9D8F","E76F51","577590"]
-    var body: some View { NavigationStack { Form { TextField("Nome categoria", text: $name); Section("Colore") { LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 6), spacing: 14) {
-                        ForEach(colors, id: \.self) { c in
-                            Button { hex = c } label: {
-                                Circle().fill(Color(hex: c)).frame(width: 36, height: 36)
-                                    .overlay(Circle().stroke(hex == c ? palette.primary : .clear, lineWidth: 3).padding(-3))
-                                    .overlay { if hex == c { Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(.white) } }
-                            }.buttonStyle(.plain)
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var store: CalendarStore
+    let category: AppCategory?
+    let palette: Palette
+    @State private var name = ""
+    @State private var hex = "D6A64B"
+    @State private var emoji = "📅"
+
+    private let emojiChoices = [
+        "📅", "🎓", "✈️", "🎉", "💼", "🔔",
+        "👤", "🎂", "🎊", "🏠", "🏥", "💪",
+        "🎮", "🍽️", "🚗", "🎵", "📚", "💰",
+        "🛒", "🏖️", "🎁", "❤️", "⚽", "🧳"
+    ]
+    private let colors = [
+        "3988DB","42A878","A875C9","D6A64B","E56A63","8B929B",
+        "D98AA7","4FA6A0","E07A5F","F2CC8F","81B29A","3D5A80",
+        "9B5DE5","F15BB5","00BBF9","00F5D4","6C757D","C1121F",
+        "386641","6A4C93","FF9F1C","2A9D8F","E76F51","577590"
+    ]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Nome categoria", text: $name)
+                Section("Emoji della categoria") {
+                    HStack(spacing: 14) {
+                        TextField("Emoji", text: $emoji)
+                            .font(.system(size: 34))
+                            .multilineTextAlignment(.center)
+                            .frame(width: 66, height: 52)
+                            .background(palette.control, in: RoundedRectangle(cornerRadius: 12))
+                        Text("Sarà mostrato nelle notifiche degli impegni associati a questo tag.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 6), spacing: 12) {
+                        ForEach(emojiChoices, id: \.self) { choice in
+                            Button { emoji = choice } label: {
+                                Text(choice)
+                                    .font(.system(size: 27))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        emoji == choice ? palette.control : .clear,
+                                        in: RoundedRectangle(cornerRadius: 10)
+                                    )
+                            }
+                            .buttonStyle(.plain)
                         }
-                    }.padding(.vertical, 8) } }.navigationTitle(category == nil ? "Nuova categoria" : "Modifica categoria").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annulla") { dismiss() } }; ToolbarItem(placement: .confirmationAction) { Button("Salva") { save() }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty) } }.onAppear { if let c = category { name = c.name; hex = c.hex } } }.tint(palette.gold) }
-    private func save() { if let c = category, let i = store.categories.firstIndex(where: { $0.id == c.id }) { store.categories[i].name = name; store.categories[i].hex = hex } else { store.categories.append(AppCategory(name: name, hex: hex)) }; dismiss() }
+                    }
+                    .padding(.vertical, 6)
+                }
+                Section("Colore") {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 6), spacing: 14) {
+                        ForEach(colors, id: \.self) { color in
+                            Button { hex = color } label: {
+                                Circle()
+                                    .fill(Color(hex: color))
+                                    .frame(width: 36, height: 36)
+                                    .overlay(Circle().stroke(hex == color ? palette.primary : .clear, lineWidth: 3).padding(-3))
+                                    .overlay {
+                                        if hex == color {
+                                            Image(systemName: "checkmark")
+                                                .font(.caption.bold())
+                                                .foregroundStyle(.white)
+                                        }
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 8)
+                }
+            }
+            .navigationTitle(category == nil ? "Nuova categoria" : "Modifica categoria")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Annulla") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Salva") { save() }
+                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty ||
+                                  emoji.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onAppear {
+                if let category {
+                    name = category.name
+                    hex = category.hex
+                    emoji = category.notificationEmoji
+                }
+            }
+        }
+        .tint(palette.gold)
+    }
+
+    private func save() {
+        let cleanedEmoji = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let category, let index = store.categories.firstIndex(where: { $0.id == category.id }) {
+            store.categories[index].name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            store.categories[index].hex = hex
+            store.categories[index].emoji = cleanedEmoji
+        } else {
+            store.categories.append(AppCategory(
+                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                hex: hex,
+                emoji: cleanedEmoji
+            ))
+        }
+        store.refreshNotifications()
+        dismiss()
+    }
 }
 struct ExpiredView: View {
     @Environment(\.dismiss) private var dismiss
