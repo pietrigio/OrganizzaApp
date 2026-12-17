@@ -471,14 +471,26 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         let category = category(first)
         let content = UNMutableNotificationContent()
         content.title = "\(category.notificationEmoji) \(first.title)"
-        let weekdayText = firstDate.formatted(
-            Date.FormatStyle(date: .omitted, time: .omitted).weekday(.wide).locale(Locale(identifier: "it_IT"))
-        )
-        let eventTime = firstDate.formatted(
-            Date.FormatStyle(date: .omitted, time: .shortened).locale(Locale(identifier: "it_IT"))
-        )
+        let weekdayFormatter = DateFormatter()
+        weekdayFormatter.locale = Locale(identifier: "it_IT")
+        weekdayFormatter.dateFormat = "EEEE"
+        let weekdayText = weekdayFormatter.string(from: firstDate)
+        let timeFormatter = DateFormatter()
+        timeFormatter.locale = Locale(identifier: "it_IT")
+        timeFormatter.timeStyle = .short
+        let eventTime = timeFormatter.string(from: firstDate)
         content.subtitle = "\(category.name) · Ogni \(weekdayText) alle \(eventTime)"
-        content.body = "Promemoria anticipato di \(first.reminderHours) ore."
+        let advanceText: String
+        switch first.reminderHours {
+        case 1: advanceText = "1 ora"
+        case 24: advanceText = "24 ore"
+        case 168: advanceText = "una settimana"
+        default: advanceText = "\(first.reminderHours) ore"
+        }
+        var body = "Ti avvisiamo \(advanceText) prima dell'impegno."
+        let note = first.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !note.isEmpty { body += "\nNota: \(note.prefix(120))" }
+        content.body = body
         content.sound = .default
         content.interruptionLevel = .timeSensitive
         content.relevanceScore = 1.0
