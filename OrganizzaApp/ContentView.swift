@@ -47,6 +47,8 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     private var excludedCalendarEventIDs: Set<String>
     private var excludedCalendarSeriesIDs: Set<String>
     private var excludedReminderIDs: Set<String>
+    private var notificationRefreshTask: Task<Void, Never>?
+    private let maximumPendingNotifications = 60
 
     init() {
         let d = UserDefaults.standard
@@ -109,20 +111,20 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         if let data = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(data, forKey: entryKey) }
     }
     func category(_ entry: CalendarEntry) -> AppCategory { categories.first(where: { $0.id == entry.categoryID }) ?? categories.first ?? AppCategory(name: "Altro", hex: "999999") }
-    func add(_ entry: CalendarEntry) { entries.append(entry); schedule(entry) }
+    func add(_ entry: CalendarEntry) {
+        entries.append(entry)
+        refreshNotifications()
+    }
     func update(_ entry: CalendarEntry) {
         if let i = entries.firstIndex(where: { $0.id == entry.id }) { entries[i] = entry }
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [entry.id.uuidString]); schedule(entry)
+        refreshNotifications()
     }
     func applyChanges(replacing replacements: [CalendarEntry], deleting idsToDelete: Set<UUID> = []) {
         let replacementIDs = Set(replacements.map(\.id))
         let affectedIDs = replacementIDs.union(idsToDelete)
-        UNUserNotificationCenter.current().removePendingNotificationRequests(
-            withIdentifiers: affectedIDs.map(\.uuidString)
-        )
         entries.removeAll { affectedIDs.contains($0.id) }
         entries.append(contentsOf: replacements)
-        for entry in replacements { schedule(entry) }
+        refreshNotifications()
     }
     func delete(
         _ entry: CalendarEntry,
@@ -176,17 +178,155 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
 
         let idsToDelete = Set(targets.map(\.id))
         entries.removeAll { idsToDelete.contains($0.id) }
-        UNUserNotificationCenter.current().removePendingNotificationRequests(
-            withIdentifiers: idsToDelete.map(\.uuidString)
-        )
+        refreshNotifications()
     }
-    private func schedule(_ entry: CalendarEntry) {
-        guard entry.reminderEnabled, let date = entry.date else { return }
-        let fire = entry.reminderDate ?? date.addingTimeInterval(-Double(entry.reminderHours * 3600))
-        guard fire > Date(), fire < date else { return }
-        let content = UNMutableNotificationContent(); content.title = entry.title; content.body = "Hai un impegno in programma."; content.sound = .default
-        let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: fire)
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: entry.id.uuidString, content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
+
+    /// Ricostruisce la coda delle notifiche dopo ogni modifica, mantenendo
+    /// solo le richieste più vicine per non superare il limite pratico di iOS.
+    func refreshNotifications() {
+        notificationRefreshTask?.cancel()
+        notificationRefreshTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 250_000_000)
+            } catch {
+                return
+            }
+            guard let self else { return }
+            self.rebuildScheduledNotifications()
+        }
+    }
+
+    private func rebuildScheduledNotifications() {
+        let center = UNUserNotificationCenter.current()
+        center.removeAllPendingNotificationRequests()
+
+        let now = Date()
+        var scheduled: [(fireDate: Date, request: UNNotificationRequest)] = []
+        var handledEntryIDs = Set<UUID>()
+
+        // Le serie giornaliere o settimanali senza una data finale possono
+        // usare un trigger ripetuto: una sola richiesta copre tutte le occorrenze.
+        let recurringGroups = Dictionary(
+            grouping: entries.filter { $0.recurrenceGroupID != nil && $0.recurrenceFrequency != nil },
+            by: { $0.recurrenceGroupID! }
+        )
+        for (groupID, groupEntries) in recurringGroups {
+            guard let repeating = repeatingRequest(for: groupID, entries: groupEntries) else { continue }
+            scheduled.append(repeating)
+            handledEntryIDs.formUnion(groupEntries.map(\.id))
+        }
+
+        // Per serie finite o complesse programma progressivamente le prossime
+        // notifiche, in ordine cronologico. Le successive verranno ricaricate
+        // quando l'app torna attiva o quando cambia il calendario.
+        for entry in entries where entry.reminderEnabled && !handledEntryIDs.contains(entry.id) {
+            guard let eventDate = entry.date else { continue }
+            let fireDate = entry.reminderDate
+                ?? eventDate.addingTimeInterval(-Double(entry.reminderHours * 3600))
+            guard fireDate > now, fireDate < eventDate else { continue }
+
+            let content = UNMutableNotificationContent()
+            content.title = entry.title
+            content.body = "Hai un impegno in programma."
+            content.sound = .default
+            let components = Calendar.current.dateComponents(
+                [.year, .month, .day, .hour, .minute],
+                from: fireDate
+            )
+            let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+            let request = UNNotificationRequest(
+                identifier: entry.id.uuidString,
+                content: content,
+                trigger: trigger
+            )
+            scheduled.append((fireDate, request))
+        }
+
+        scheduled.sort { $0.fireDate < $1.fireDate }
+        for item in scheduled.prefix(maximumPendingNotifications) {
+            center.add(item.request)
+        }
+        notificationRefreshTask = nil
+    }
+
+    private func repeatingRequest(
+        for groupID: UUID,
+        entries groupEntries: [CalendarEntry]
+    ) -> (fireDate: Date, request: UNNotificationRequest)? {
+        let ordered = groupEntries.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
+        guard ordered.count >= 2,
+              let first = ordered.first,
+              let firstDate = first.date,
+              let frequency = first.recurrenceFrequency,
+              frequency == "Giornaliera" || frequency == "Settimanale",
+              first.recurrenceEnd == nil,
+              groupEntries.allSatisfy({
+                  $0.reminderEnabled &&
+                  $0.reminderDate == nil &&
+                  $0.reminderHours == first.reminderHours &&
+                  $0.recurrenceFrequency == frequency &&
+                  $0.recurrenceEnd == nil &&
+                  $0.isAllDay != true &&
+                  $0.date != nil
+              }) else {
+            return nil
+        }
+
+        let calendar = Calendar.current
+        let dates = ordered.compactMap(\.date)
+        let firstComponents = calendar.dateComponents([.hour, .minute], from: firstDate)
+        guard dates.allSatisfy({
+            let value = calendar.dateComponents([.hour, .minute], from: $0)
+            return value.hour == firstComponents.hour && value.minute == firstComponents.minute
+        }) else { return nil }
+
+        if frequency == "Giornaliera" {
+            for pair in zip(dates, dates.dropFirst()) {
+                guard let expected = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: pair.0)),
+                      calendar.isDate(expected, inSameDayAs: pair.1) else {
+                    return nil
+                }
+            }
+        } else {
+            let weekday = calendar.component(.weekday, from: firstDate)
+            guard dates.allSatisfy({ calendar.component(.weekday, from: $0) == weekday }) else {
+                return nil
+            }
+            for pair in zip(dates, dates.dropFirst()) {
+                guard let expected = calendar.date(byAdding: .day, value: 7, to: calendar.startOfDay(for: pair.0)),
+                      calendar.isDate(expected, inSameDayAs: pair.1) else {
+                    return nil
+                }
+            }
+        }
+
+        let firstFireDate = firstDate.addingTimeInterval(-Double(first.reminderHours * 3600))
+        let repeatWindow: TimeInterval = frequency == "Giornaliera" ? 86_400 : 604_800
+        let now = Date()
+        // Non iniziare una ripetizione molto prima della prima occorrenza.
+        // In quel caso si usano temporaneamente richieste singole.
+        guard firstFireDate <= now.addingTimeInterval(repeatWindow) else { return nil }
+
+        var components = calendar.dateComponents([.hour, .minute], from: firstFireDate)
+        if frequency == "Settimanale" {
+            components.weekday = calendar.component(.weekday, from: firstFireDate)
+        }
+        let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
+        guard let nextFireDate = trigger.nextTriggerDate(), nextFireDate > now else { return nil }
+        if firstFireDate > now && nextFireDate < firstFireDate.addingTimeInterval(-60) {
+            return nil
+        }
+
+        let content = UNMutableNotificationContent()
+        content.title = first.title
+        content.body = "Hai un impegno in programma."
+        content.sound = .default
+        let request = UNNotificationRequest(
+            identifier: "organizza-series-\(groupID.uuidString)",
+            content: content,
+            trigger: trigger
+        )
+        return (nextFireDate, request)
     }
 }
 
@@ -251,6 +391,7 @@ struct ContentView: View {
             .tint(p.gold)
             .onAppear {
                 UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+                store.refreshNotifications()
                 if !hasStartedInitialAppleSync {
                     hasStartedInitialAppleSync = true
                     Task { await importAppleData() }
@@ -258,6 +399,7 @@ struct ContentView: View {
             }
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
+                    store.refreshNotifications()
                     Task { await importAppleData() }
                 }
             }
