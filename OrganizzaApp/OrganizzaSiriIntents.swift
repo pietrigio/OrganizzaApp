@@ -425,7 +425,9 @@ private enum AgendaSiriAnswer {
             "nella", "nello", "sulla", "sul", "sugli", "alle", "delle",
             "della", "questo", "questa", "prossimi", "prossime",
             "dammi", "elencami", "trovami", "fammi", "vedere", "dici",
-            "sapere", "voglio", "quanti", "quante", "puoi", "i", "le"
+            "sapere", "voglio", "quanti", "quante", "puoi", "i", "le",
+            "mi", "cosa", "cose", "dal", "dallo", "dalla", "dall",
+            "dai", "dagli", "con", "sulle", "sulla", "sui"
         ]
         return query.split(separator: " ").map(String.init)
             .filter { !ignoredWords.contains($0) }
