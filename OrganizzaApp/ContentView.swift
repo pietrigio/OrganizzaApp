@@ -391,6 +391,7 @@ struct ContentView: View {
             .tint(p.gold)
             .onAppear {
                 UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+                store.refreshNotifications()
                 if !hasStartedInitialAppleSync {
                     hasStartedInitialAppleSync = true
                     Task { await importAppleData() }
@@ -398,6 +399,7 @@ struct ContentView: View {
             }
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
+                    store.refreshNotifications()
                     Task { await importAppleData() }
                 }
             }
