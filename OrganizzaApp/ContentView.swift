@@ -20,6 +20,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     var reminderEnabled = false
     var reminderHours = 24
     var reminderDate: Date? = nil
+    var isAllDay: Bool? = nil
     var completed = false
     var sourceIdentifier: String? = nil
     var sourceKind: String? = nil
@@ -888,6 +889,7 @@ struct ContentView: View {
                     categoryID: isHoliday ? holidayCategory : eventCategory,
                     date: event.startDate,
                     endDate: event.endDate,
+                    isAllDay: event.isAllDay,
                     notes: event.notes ?? "",
                     reminderEnabled: false,
                     reminderHours: 24,
@@ -1109,6 +1111,8 @@ private struct WeeklyTimelineDay: Identifiable {
     let segments: [WeeklyTimelineSegment]
     let laneCount: Int
     let rowHeight: CGFloat
+    let allDayEntries: [CalendarEntry]
+    let allDayHeight: CGFloat
     var id: Date { date }
 }
 
@@ -1132,7 +1136,7 @@ private struct WeeklyHorizontalCalendarGrid: View {
         dates.map { makeDayLayout(for: $0) }
     }
     private var totalHeight: CGFloat {
-        headerHeight + dayLayouts.reduce(0) { $0 + $1.rowHeight }
+        headerHeight + dayLayouts.reduce(0) { $0 + $1.rowHeight + $1.allDayHeight }
     }
 
     var body: some View {
@@ -1142,6 +1146,7 @@ private struct WeeklyHorizontalCalendarGrid: View {
                 VStack(spacing: 0) {
                     timeRuler
                     ForEach(dayLayouts) { day in
+                        if !day.allDayEntries.isEmpty { allDayTrack(day) }
                         dayTrack(day)
                     }
                 }
@@ -1170,7 +1175,7 @@ private struct WeeklyHorizontalCalendarGrid: View {
                             .font(.system(size: 16, weight: .semibold, design: .rounded))
                             .foregroundStyle(Calendar.current.isDate(day.date, inSameDayAs: selectedDate) ? palette.gold : palette.primary)
                     }
-                    .frame(width: dateColumnWidth, height: day.rowHeight)
+                    .frame(width: dateColumnWidth, height: day.rowHeight + day.allDayHeight)
                     .background(Calendar.current.isDateInToday(day.date) ? palette.gold.opacity(0.10) : .clear)
                     .contentShape(Rectangle())
                 }
@@ -1210,6 +1215,28 @@ private struct WeeklyHorizontalCalendarGrid: View {
         }
     }
 
+    private func allDayTrack(_ day: WeeklyTimelineDay) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(day.allDayEntries) { entry in
+                AllDayEventChip(
+                    entry: entry,
+                    category: categories.first(where: { $0.id == entry.categoryID }) ?? AppCategory(name: "Altro", hex: "8B929B"),
+                    palette: palette
+                ) {
+                    onEntry(entry)
+                }
+                .frame(height: 20)
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
+        .frame(width: timelineWidth, height: day.allDayHeight, alignment: .topLeading)
+        .background(palette.card)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.border).frame(height: 0.6)
+        }
+    }
+
     private func dayTrack(_ day: WeeklyTimelineDay) -> some View {
         ZStack(alignment: .topLeading) {
             HStack(spacing: 0) {
@@ -1246,12 +1273,19 @@ private struct WeeklyHorizontalCalendarGrid: View {
         let calendar = Calendar.current
         let dayStart = calendar.startOfDay(for: date)
         guard let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) else {
-            return WeeklyTimelineDay(date: date, segments: [], laneCount: 1, rowHeight: 52)
+            return WeeklyTimelineDay(date: date, segments: [], laneCount: 1, rowHeight: 52, allDayEntries: [], allDayHeight: 0)
         }
+
+        let allDayEntries = entries.filter { entry in
+            guard entry.isAllDay == true, let start = entry.date else { return false }
+            let startOfEvent = calendar.startOfDay(for: start)
+            let endOfEvent = entry.endDate ?? (calendar.date(byAdding: .day, value: 1, to: startOfEvent) ?? startOfEvent)
+            return startOfEvent < dayEnd && endOfEvent > dayStart
+        }.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
 
         var raw: [RawWeeklyTimelineItem] = []
         for entry in entries {
-            guard let start = entry.date else { continue }
+            guard entry.isAllDay != true, let start = entry.date else { continue }
             let savedEnd = entry.endDate ?? start
             let categoryName = categories.first(where: { $0.id == entry.categoryID })?.name ?? ""
             let categoryIsReminder = categoryName.localizedCaseInsensitiveCompare("Promemoria") == .orderedSame
@@ -1336,11 +1370,14 @@ private struct WeeklyHorizontalCalendarGrid: View {
             10 + CGFloat(maximumLaneCount) * eventHeight +
                 CGFloat(maximumLaneCount - 1) * laneSpacing + 8
         )
+        let allDayHeight = allDayEntries.isEmpty ? 0 : CGFloat(allDayEntries.count) * 23 + 8
         return WeeklyTimelineDay(
             date: date,
             segments: segments,
             laneCount: maximumLaneCount,
-            rowHeight: rowHeight
+            rowHeight: rowHeight,
+            allDayEntries: allDayEntries,
+            allDayHeight: allDayHeight
         )
     }
 
