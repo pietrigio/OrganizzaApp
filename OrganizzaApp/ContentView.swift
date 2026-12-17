@@ -20,6 +20,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     var reminderEnabled = false
     var reminderHours = 24
     var reminderDate: Date? = nil
+    var isAllDay: Bool? = nil
     var completed = false
     var sourceIdentifier: String? = nil
     var sourceKind: String? = nil
@@ -847,6 +848,9 @@ struct ContentView: View {
                     // il collegamento iniziale delle vecchie serie importate.
                     var repaired = old
                     repaired.sourceIdentifier = identifier
+                    if old.isAllDay == nil {
+                        repaired.isAllDay = event.isAllDay
+                    }
                     if old.recurrenceGroupID == nil, let groupID {
                         repaired.recurrenceGroupID = groupID
                         repaired.recurrenceSeriesID = groupID
@@ -891,6 +895,7 @@ struct ContentView: View {
                     notes: event.notes ?? "",
                     reminderEnabled: false,
                     reminderHours: 24,
+                    isAllDay: event.isAllDay,
                     completed: false,
                     sourceIdentifier: identifier,
                     sourceKind: isHoliday ? "holiday" : "event",
@@ -1109,6 +1114,8 @@ private struct WeeklyTimelineDay: Identifiable {
     let segments: [WeeklyTimelineSegment]
     let laneCount: Int
     let rowHeight: CGFloat
+    let allDayEntries: [CalendarEntry]
+    let allDayHeight: CGFloat
     var id: Date { date }
 }
 
@@ -1132,7 +1139,7 @@ private struct WeeklyHorizontalCalendarGrid: View {
         dates.map { makeDayLayout(for: $0) }
     }
     private var totalHeight: CGFloat {
-        headerHeight + dayLayouts.reduce(0) { $0 + $1.rowHeight }
+        headerHeight + dayLayouts.reduce(0) { $0 + $1.rowHeight + $1.allDayHeight }
     }
 
     var body: some View {
@@ -1142,6 +1149,7 @@ private struct WeeklyHorizontalCalendarGrid: View {
                 VStack(spacing: 0) {
                     timeRuler
                     ForEach(dayLayouts) { day in
+                        if !day.allDayEntries.isEmpty { allDayTrack(day) }
                         dayTrack(day)
                     }
                 }
@@ -1161,6 +1169,16 @@ private struct WeeklyHorizontalCalendarGrid: View {
                 .foregroundStyle(palette.secondary)
                 .frame(width: dateColumnWidth, height: headerHeight)
             ForEach(dayLayouts) { day in
+                if !day.allDayEntries.isEmpty {
+                    Text("TUTTO\nIL GIORNO")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(palette.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(width: dateColumnWidth, height: day.allDayHeight)
+                        .overlay(alignment: .bottom) {
+                            Rectangle().fill(palette.border).frame(height: 0.6)
+                        }
+                }
                 Button { onSelectDate(day.date) } label: {
                     VStack(spacing: 3) {
                         Text(day.date.formatted(.dateTime.weekday(.abbreviated)).uppercased())
@@ -1210,6 +1228,28 @@ private struct WeeklyHorizontalCalendarGrid: View {
         }
     }
 
+    private func allDayTrack(_ day: WeeklyTimelineDay) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(day.allDayEntries) { entry in
+                AllDayEventChip(
+                    entry: entry,
+                    category: categories.first(where: { $0.id == entry.categoryID }) ?? AppCategory(name: "Altro", hex: "8B929B"),
+                    palette: palette
+                ) {
+                    onEntry(entry)
+                }
+                .frame(height: 20)
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
+        .frame(width: timelineWidth, height: day.allDayHeight, alignment: .topLeading)
+        .background(palette.card)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.border).frame(height: 0.6)
+        }
+    }
+
     private func dayTrack(_ day: WeeklyTimelineDay) -> some View {
         ZStack(alignment: .topLeading) {
             HStack(spacing: 0) {
@@ -1246,12 +1286,22 @@ private struct WeeklyHorizontalCalendarGrid: View {
         let calendar = Calendar.current
         let dayStart = calendar.startOfDay(for: date)
         guard let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) else {
-            return WeeklyTimelineDay(date: date, segments: [], laneCount: 1, rowHeight: 52)
+            return WeeklyTimelineDay(date: date, segments: [], laneCount: 1, rowHeight: 52, allDayEntries: [], allDayHeight: 0)
         }
+
+        let allDayEntries = entries.filter { entry in
+            guard entry.isAllDay == true, let start = entry.date else { return false }
+            let startOfEvent = calendar.startOfDay(for: start)
+            let fallbackEnd = calendar.date(byAdding: .day, value: 1, to: startOfEvent) ?? startOfEvent
+            let endOfEvent = (entry.endDate ?? fallbackEnd) > startOfEvent
+                ? (entry.endDate ?? fallbackEnd)
+                : fallbackEnd
+            return startOfEvent < dayEnd && endOfEvent > dayStart
+        }.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
 
         var raw: [RawWeeklyTimelineItem] = []
         for entry in entries {
-            guard let start = entry.date else { continue }
+            guard entry.isAllDay != true, let start = entry.date else { continue }
             let savedEnd = entry.endDate ?? start
             let categoryName = categories.first(where: { $0.id == entry.categoryID })?.name ?? ""
             let categoryIsReminder = categoryName.localizedCaseInsensitiveCompare("Promemoria") == .orderedSame
@@ -1336,11 +1386,14 @@ private struct WeeklyHorizontalCalendarGrid: View {
             10 + CGFloat(maximumLaneCount) * eventHeight +
                 CGFloat(maximumLaneCount - 1) * laneSpacing + 8
         )
+        let allDayHeight = allDayEntries.isEmpty ? 0 : CGFloat(allDayEntries.count) * 23 + 8
         return WeeklyTimelineDay(
             date: date,
             segments: segments,
             laneCount: maximumLaneCount,
-            rowHeight: rowHeight
+            rowHeight: rowHeight,
+            allDayEntries: allDayEntries,
+            allDayHeight: allDayHeight
         )
     }
 
@@ -1397,6 +1450,32 @@ private struct WeeklyHorizontalCalendarGrid: View {
     }
 }
 
+private struct AllDayEventChip: View {
+    let entry: CalendarEntry
+    let category: AppCategory
+    let palette: Palette
+    let action: () -> Void
+
+    var body: some View {
+        let color = Color(hex: category.hex)
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(entry.title)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 7)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(color.opacity(palette.dark ? 0.40 : 0.22), in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(color.opacity(0.80), lineWidth: 0.7))
+        }
+        .buttonStyle(.plain)
+        .disabled(entry.isReadOnly)
+    }
+}
+
 private struct RawTimeGridItem: Identifiable {
     let entry: CalendarEntry
     let startMinute: Double
@@ -1432,7 +1511,13 @@ private struct HourlyCalendarGrid: View {
     private let weekColumnWidth: CGFloat = 112
 
     private var timelineHeight: CGFloat { hourHeight * 24 }
-    private var gridHeight: CGFloat { headerHeight + timelineHeight }
+    private var allDayRowCount: Int {
+        dates.map { allDayEntries(for: $0).count }.max() ?? 0
+    }
+    private var allDaySectionHeight: CGFloat {
+        allDayRowCount == 0 ? 0 : CGFloat(allDayRowCount) * 23 + 8
+    }
+    private var gridHeight: CGFloat { headerHeight + allDaySectionHeight + timelineHeight }
     private var hourLabelInterval: Int { isWeekly ? 3 : 1 }
 
     var body: some View {
@@ -1484,6 +1569,38 @@ private struct HourlyCalendarGrid: View {
                     }
                 }
             }
+            if allDayRowCount > 0 {
+                HStack(spacing: 0) {
+                    Text("TUTTO IL GIORNO")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(palette.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(width: gutterWidth, height: allDaySectionHeight)
+                    ForEach(dates, id: \.self) { date in
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(allDayEntries(for: date)) { entry in
+                                AllDayEventChip(
+                                    entry: entry,
+                                    category: categories.first(where: { $0.id == entry.categoryID }) ?? AppCategory(name: "Altro", hex: "8B929B"),
+                                    palette: palette
+                                ) {
+                                    onEntry(entry)
+                                }
+                                .frame(height: 20)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(4)
+                        .frame(width: columnWidth, height: allDaySectionHeight, alignment: .topLeading)
+                        .overlay(alignment: .trailing) {
+                            Rectangle().fill(palette.border).frame(width: 0.7)
+                        }
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(palette.border).frame(height: 0.7)
+                }
+            }
             HStack(alignment: .top, spacing: 0) {
                 hourLabels
                 ForEach(dates, id: \.self) { date in
@@ -1511,6 +1628,21 @@ private struct HourlyCalendarGrid: View {
             }
         }
         .frame(width: gutterWidth, height: timelineHeight, alignment: .top)
+    }
+
+    private func allDayEntries(for date: Date) -> [CalendarEntry] {
+        let calendar = Calendar.current
+        let dayStart = calendar.startOfDay(for: date)
+        guard let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) else { return [] }
+        return entries.filter { entry in
+            guard entry.isAllDay == true, let start = entry.date else { return false }
+            let startOfEvent = calendar.startOfDay(for: start)
+            let fallbackEnd = calendar.date(byAdding: .day, value: 1, to: startOfEvent) ?? startOfEvent
+            let endOfEvent = (entry.endDate ?? fallbackEnd) > startOfEvent
+                ? (entry.endDate ?? fallbackEnd)
+                : fallbackEnd
+            return startOfEvent < dayEnd && endOfEvent > dayStart
+        }.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
     }
 
     private func dayColumn(for date: Date, width: CGFloat) -> some View {
@@ -1555,7 +1687,7 @@ private struct HourlyCalendarGrid: View {
 
         var raw: [RawTimeGridItem] = []
         for entry in entries {
-            guard let start = entry.date else { continue }
+            guard entry.isAllDay != true, let start = entry.date else { continue }
             let savedEnd = entry.endDate ?? start
             let categoryName = categories.first(where: { $0.id == entry.categoryID })?.name ?? ""
             let categoryIsReminder = categoryName.localizedCaseInsensitiveCompare("Promemoria") == .orderedSame
@@ -1814,10 +1946,10 @@ struct EventChip: View {
 }
 struct CategoryPill: View { let category: AppCategory; var body: some View { Text(category.name).font(.system(size: 9, weight: .semibold)).padding(.horizontal, 7).padding(.vertical, 3).background(Color(hex: category.hex).opacity(0.17), in: Capsule()).foregroundStyle(Color(hex: category.hex)) } }
 struct EntryRow: View { let entry: CalendarEntry; let category: AppCategory; let p: Palette
-    var body: some View { HStack(spacing: 9) { RoundedRectangle(cornerRadius: 3).fill(Color(hex: category.hex)).frame(width: 4, height: 42); VStack(alignment: .leading, spacing: 4) { Text(entry.title).font(.headline).foregroundStyle(p.primary); Text(entry.date?.formatted(date: .omitted, time: .shortened) ?? "Senza data").font(.caption).foregroundStyle(p.secondary) }; Spacer(); CategoryPill(category: category) }.padding(9).background(p.card, in: RoundedRectangle(cornerRadius: 12)) }
+    var body: some View { HStack(spacing: 9) { RoundedRectangle(cornerRadius: 3).fill(Color(hex: category.hex)).frame(width: 4, height: 42); VStack(alignment: .leading, spacing: 4) { Text(entry.title).font(.headline).foregroundStyle(p.primary); Text(entry.isAllDay == true ? "Tutto il giorno" : (entry.date?.formatted(date: .omitted, time: .shortened) ?? "Senza data")).font(.caption).foregroundStyle(p.secondary) }; Spacer(); CategoryPill(category: category) }.padding(9).background(p.card, in: RoundedRectangle(cornerRadius: 12)) }
 }
 struct CompactRow: View { let entry: CalendarEntry; let category: AppCategory; let p: Palette
-    var body: some View { HStack(alignment: .top, spacing: 6) { RoundedRectangle(cornerRadius: 3).fill(Color(hex: category.hex)).frame(width: 4, height: 42); VStack(alignment: .leading, spacing: 4) { Text(entry.title).font(.system(size: 11, weight: .bold)).foregroundStyle(p.primary).lineLimit(2); if let date = entry.date { Text(date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())).font(.system(size: 9)).foregroundStyle(p.secondary).lineLimit(1) } }; Spacer(minLength: 0); Image(systemName: "chevron.right").font(.caption2).foregroundStyle(p.secondary) }.padding(.vertical, 8) }
+    var body: some View { HStack(alignment: .top, spacing: 6) { RoundedRectangle(cornerRadius: 3).fill(Color(hex: category.hex)).frame(width: 4, height: 42); VStack(alignment: .leading, spacing: 4) { Text(entry.title).font(.system(size: 11, weight: .bold)).foregroundStyle(p.primary).lineLimit(2); if let date = entry.date { Text(entry.isAllDay == true ? date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)) : date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())).font(.system(size: 9)).foregroundStyle(p.secondary).lineLimit(1) } }; Spacer(minLength: 0); Image(systemName: "chevron.right").font(.caption2).foregroundStyle(p.secondary) }.padding(.vertical, 8) }
 }
 struct Tile: View { let title: String; let subtitle: String; let icon: String; let p: Palette; var muted = false
     var body: some View { VStack(alignment: .leading, spacing: 12) { Image(systemName: icon).font(.system(size: 28)).foregroundStyle(muted ? p.secondary : p.gold); Spacer(); Text(title).font(.system(size: 18, weight: .bold, design: .rounded)).foregroundStyle(p.primary); Text(subtitle).font(.caption).foregroundStyle(p.secondary) }.padding(16).frame(maxWidth: .infinity, minHeight: 145, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 21)).overlay(RoundedRectangle(cornerRadius: 21).stroke(p.border, lineWidth: 1)) }
@@ -1864,7 +1996,10 @@ struct ImportReviewView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(item.title).font(.headline)
                                 if let date = item.date {
-                                    Text(date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                                    Text(item.isAllDay == true
+                                         ? date.formatted(date: .abbreviated, time: .omitted)
+                                         : date.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.caption).foregroundStyle(.secondary)
                                 } else {
                                     Text("Senza scadenza").font(.caption).foregroundStyle(.secondary)
                                 }
@@ -1924,6 +2059,7 @@ struct EntryEditor: View {
     @State private var notify = true
     @State private var hours = 24
     @State private var customReminderDate = Date().addingTimeInterval(3600)
+    @State private var isAllDay = false
     @State private var recurrence = "Mai"
     @State private var recurrenceEnd = Calendar.current.date(byAdding: .year, value: 1, to: Date()) ?? Date()
     @State private var recurrenceEndManuallyChanged = false
@@ -1942,6 +2078,50 @@ struct EntryEditor: View {
             return false
         }
         return category.name.localizedCaseInsensitiveCompare("Promemoria") == .orderedSame
+    }
+
+    private var allDayDurationDays: Int {
+        let calendar = Calendar.current
+        let start = calendar.startOfDay(for: date)
+        let end = calendar.startOfDay(for: endDate)
+        return max(1, calendar.dateComponents([.day], from: start, to: end).day ?? 1)
+    }
+
+    private func allDayEndDate(from start: Date, durationDays: Int? = nil) -> Date {
+        let days = max(1, durationDays ?? allDayDurationDays)
+        return Calendar.current.date(byAdding: .day, value: days, to: Calendar.current.startOfDay(for: start))
+            ?? Calendar.current.startOfDay(for: start).addingTimeInterval(Double(days) * 86400)
+    }
+
+    private func setAllDay(_ enabled: Bool) {
+        guard enabled != isAllDay else { return }
+        let oldDate = date
+        let calendar = Calendar.current
+        if enabled {
+            date = calendar.startOfDay(for: date)
+            endDate = calendar.date(byAdding: .day, value: 1, to: date) ?? date.addingTimeInterval(86400)
+        } else {
+            date = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: date) ?? date
+            endDate = date.addingTimeInterval(3600)
+        }
+        isAllDay = enabled
+        if !recurrenceEndManuallyChanged {
+            recurrenceEnd = applyingCalendarDelta(recurrenceEnd, from: oldDate, to: date)
+        }
+        if hours == 0 { normalizeCustomReminderDate() }
+    }
+
+    private func setAllDayDate(_ selectedDate: Date) {
+        let calendar = Calendar.current
+        let oldStart = calendar.startOfDay(for: date)
+        let newStart = calendar.startOfDay(for: selectedDate)
+        let durationDays = allDayDurationDays
+        if !recurrenceEndManuallyChanged {
+            recurrenceEnd = applyingCalendarDelta(recurrenceEnd, from: oldStart, to: newStart)
+        }
+        date = newStart
+        endDate = allDayEndDate(from: newStart, durationDays: durationDays)
+        if hours == 0 { normalizeCustomReminderDate() }
     }
 
     private var customReminderRange: ClosedRange<Date>? {
@@ -2001,6 +2181,12 @@ struct EntryEditor: View {
                     }
                     Toggle("Con data e orario", isOn: $hasDate)
                         .disabled(isRecurringScope)
+                    if hasDate && !isReminderCategory {
+                        Toggle("Tutto il giorno", isOn: Binding(
+                            get: { isAllDay },
+                            set: { setAllDay($0) }
+                        ))
+                    }
                     if hasDate {
                         if isReminderCategory {
                             DatePicker(
@@ -2016,6 +2202,15 @@ struct EntryEditor: View {
                                     }
                                 ),
                                 displayedComponents: [.date, .hourAndMinute]
+                            )
+                        } else if isAllDay {
+                            DatePicker(
+                                "Data",
+                                selection: Binding(
+                                    get: { date },
+                                    set: { setAllDayDate($0) }
+                                ),
+                                displayedComponents: .date
                             )
                         } else {
                             DatePicker(
@@ -2114,10 +2309,14 @@ struct EntryEditor: View {
                 if newValue == 0 { normalizeCustomReminderDate() }
             }
             .onChange(of: hasDate) { _, newValue in
-                if !newValue && hours == 0 { hours = 24 }
+                if !newValue {
+                    isAllDay = false
+                    if hours == 0 { hours = 24 }
+                }
             }
             .onChange(of: categoryID) { _, _ in
                 if isReminderCategory {
+                    isAllDay = false
                     endDate = date
                 } else if endDate <= date {
                     endDate = date.addingTimeInterval(3600)
@@ -2139,6 +2338,7 @@ struct EntryEditor: View {
             title = anchor.title
             categoryID = anchor.categoryID
             hasDate = anchor.date != nil
+            isAllDay = anchor.isAllDay == true
             date = anchor.date ?? defaultDate
             endDate = anchor.endDate ?? date.addingTimeInterval(3600)
             notes = anchor.notes
@@ -2209,8 +2409,9 @@ struct EntryEditor: View {
             var updated = replacements[index]
             updated.title = title.trimmingCharacters(in: .whitespaces)
             updated.categoryID = categoryID!
-            updated.date = hasDate ? date : nil
-            updated.endDate = hasDate ? (isReminderCategory ? date : endDate) : nil
+            updated.date = hasDate ? (isAllDay ? Calendar.current.startOfDay(for: date) : date) : nil
+            updated.endDate = hasDate ? (isReminderCategory ? date : (isAllDay ? allDayEndDate(from: date) : endDate)) : nil
+            updated.isAllDay = hasDate && isAllDay
             updated.notes = notes
             updated.reminderEnabled = notify
             updated.reminderHours = hours
@@ -2300,25 +2501,31 @@ struct EntryEditor: View {
 
         let targetGroupForOccurrences = targetGroupID
         let duration = isReminderCategory ? 0 : max(60, endDate.timeIntervalSince(date))
+        let durationDays = allDayDurationDays
         for (index, newStart) in newDates.enumerated() {
+            let occurrenceStart = isAllDay ? Calendar.current.startOfDay(for: newStart) : newStart
+            let occurrenceEnd = isAllDay
+                ? allDayEndDate(from: occurrenceStart, durationDays: durationDays)
+                : occurrenceStart.addingTimeInterval(duration)
             var occurrence = index < targetOriginal.count
                 ? (localizedByID[targetOriginal[index].id] ?? targetOriginal[index])
                 : CalendarEntry(
                     title: title,
                     categoryID: categoryID!,
-                    date: newStart,
-                    endDate: newStart.addingTimeInterval(duration)
+                    date: occurrenceStart,
+                    endDate: occurrenceEnd
                 )
 
             occurrence.title = title.trimmingCharacters(in: .whitespaces)
             occurrence.categoryID = categoryID!
-            occurrence.date = newStart
-            occurrence.endDate = newStart.addingTimeInterval(duration)
+            occurrence.date = occurrenceStart
+            occurrence.endDate = occurrenceEnd
+            occurrence.isAllDay = isAllDay
             occurrence.notes = notes
             occurrence.reminderEnabled = notify
             occurrence.reminderHours = hours
             occurrence.reminderDate = notify && hours == 0
-                ? newStart.addingTimeInterval(customReminderDate.timeIntervalSince(date))
+                ? occurrenceStart.addingTimeInterval(customReminderDate.timeIntervalSince(date))
                 : nil
             occurrence.recurrenceGroupID = targetGroupForOccurrences
             occurrence.recurrenceSeriesID = permanentSeriesID
@@ -2425,16 +2632,26 @@ struct EntryEditor: View {
         }
 
         let groupID = recurrence == "Mai" ? nil : UUID()
+        let savedStartDate = hasDate
+            ? (isAllDay ? Calendar.current.startOfDay(for: date) : date)
+            : nil
+        let savedEndDate: Date? = {
+            guard hasDate, let savedStartDate else { return nil }
+            if isReminderCategory { return savedStartDate }
+            if isAllDay { return allDayEndDate(from: savedStartDate) }
+            return endDate
+        }()
         let base = CalendarEntry(
             id: entry?.id ?? UUID(),
             title: title.trimmingCharacters(in: .whitespaces),
             categoryID: categoryID,
-            date: hasDate ? date : nil,
-            endDate: hasDate ? (isReminderCategory ? date : endDate) : nil,
+            date: savedStartDate,
+            endDate: savedEndDate,
             notes: notes,
             reminderEnabled: notify,
             reminderHours: hours,
             reminderDate: notify && hours == 0 ? customReminderDate : nil,
+            isAllDay: hasDate && isAllDay,
             completed: entry?.completed ?? false,
             sourceIdentifier: importedAppleEvent ? nil : entry?.sourceIdentifier,
             sourceKind: importedAppleEvent ? nil : entry?.sourceKind,
@@ -2455,27 +2672,35 @@ struct EntryEditor: View {
         }
 
         let duration = isReminderCategory ? 0 : max(60, endDate.timeIntervalSince(date))
+        let durationDays = allDayDurationDays
         for occurrenceDate in makeDates(
-            start: date,
+            start: base.date ?? date,
             until: Calendar.current.date(
                 byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: recurrenceEnd)
             )?.addingTimeInterval(-1) ?? recurrenceEnd,
             frequency: recurrence,
             interval: 1
         ) {
+            let occurrenceStart = isAllDay
+                ? Calendar.current.startOfDay(for: occurrenceDate)
+                : occurrenceDate
+            let occurrenceEnd = isAllDay
+                ? allDayEndDate(from: occurrenceStart, durationDays: durationDays)
+                : occurrenceStart.addingTimeInterval(duration)
             let occurrence = CalendarEntry(
-                id: occurrenceDate == date ? base.id : UUID(),
+                id: occurrenceDate == (base.date ?? date) ? base.id : UUID(),
                 title: base.title,
                 categoryID: base.categoryID,
-                date: occurrenceDate,
-                endDate: occurrenceDate.addingTimeInterval(duration),
+                date: occurrenceStart,
+                endDate: occurrenceEnd,
                 notes: base.notes,
                 reminderEnabled: base.reminderEnabled,
                 reminderHours: base.reminderHours,
                 reminderDate: base.reminderDate.map {
-                    occurrenceDate.addingTimeInterval($0.timeIntervalSince(date))
+                    occurrenceStart.addingTimeInterval($0.timeIntervalSince(base.date ?? date))
                 },
-                completed: occurrenceDate == date ? base.completed : false,
+                isAllDay: base.isAllDay,
+                completed: occurrenceDate == (base.date ?? date) ? base.completed : false,
                 recurrenceGroupID: groupID,
                 recurrenceSeriesID: groupID,
                 recurrenceFrequency: recurrence,
@@ -2515,9 +2740,22 @@ struct EntryDetail: View {
                     .foregroundStyle(palette.primary)
                 CategoryPill(category: category)
                 if let date = entry.date {
-                    Label(date.formatted(date: .complete, time: .shortened), systemImage: "calendar")
+                    Label(
+                        entry.isAllDay == true
+                            ? date.formatted(date: .complete, time: .omitted)
+                            : date.formatted(date: .complete, time: .shortened),
+                        systemImage: "calendar"
+                    )
                 }
-                if let end = entry.endDate {
+                if entry.isAllDay == true {
+                    Label("Tutto il giorno", systemImage: "sun.max")
+                    if let end = entry.endDate, let start = entry.date {
+                        let lastIncludedDay = Calendar.current.date(byAdding: .day, value: -1, to: end) ?? end
+                        if !Calendar.current.isDate(start, inSameDayAs: lastIncludedDay) {
+                            Label("Fino al \(lastIncludedDay.formatted(date: .complete, time: .omitted))", systemImage: "calendar")
+                        }
+                    }
+                } else if let end = entry.endDate {
                     Label("Fine: \(end.formatted(date: .omitted, time: .shortened))", systemImage: "clock")
                 }
                 if !entry.notes.isEmpty {
