@@ -7,6 +7,23 @@ struct AppCategory: Identifiable, Codable, Hashable {
     var id = UUID()
     var name: String
     var hex: String
+    var emoji: String? = nil
+
+    var notificationEmoji: String {
+        if let emoji, !emoji.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return emoji
+        }
+        let normalized = name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        if normalized.contains("universita") { return "🎓" }
+        if normalized.contains("viagg") { return "✈️" }
+        if normalized.contains("svago") { return "🎉" }
+        if normalized.contains("lavoro") { return "💼" }
+        if normalized.contains("promemoria") { return "🔔" }
+        if normalized.contains("compleann") || normalized.contains("birthday") { return "🎂" }
+        if normalized.contains("festivit") || normalized.contains("holiday") { return "🎊" }
+        if normalized.contains("personal") { return "👤" }
+        return "📅"
+    }
 }
 
 struct CalendarEntry: Identifiable, Codable, Hashable {
@@ -110,7 +127,128 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         if let data = try? JSONEncoder().encode(categories) { UserDefaults.standard.set(data, forKey: categoryKey) }
         if let data = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(data, forKey: entryKey) }
     }
-    func category(_ entry: CalendarEntry) -> AppCategory { categories.first(where: { $0.id == entry.categoryID }) ?? categories.first ?? AppCategory(name: "Altro", hex: "999999") }
+    func category(_ entry: CalendarEntry) -> AppCategory {
+        categories.first(where: { $0.id == entry.categoryID })
+            ?? categories.first
+            ?? AppCategory(name: "Altro", hex: "999999")
+    }
+
+    private func eventDateDescription(_ date: Date, isAllDay: Bool) -> String {
+        let calendar = Calendar.current
+        let dateText: String
+        if calendar.isDateInToday(date) {
+            dateText = "Oggi"
+        } else if calendar.isDateInTomorrow(date) {
+            dateText = "Domani"
+        } else {
+            dateText = date.formatted(
+                Date.FormatStyle(date: .complete, time: .omitted).locale(Locale(identifier: "it_IT"))
+            )
+        }
+        guard !isAllDay else { return "\(dateText) · Tutto il giorno" }
+        let timeText = date.formatted(
+            Date.FormatStyle(date: .omitted, time: .shortened).locale(Locale(identifier: "it_IT"))
+        )
+        return "\(dateText) alle \(timeText)"
+    }
+
+    private func advanceDescription(for entry: CalendarEntry, fireDate: Date) -> String {
+        if entry.reminderDate != nil {
+            let time = fireDate.formatted(
+                Date.FormatStyle(date: .numeric, time: .shortened).locale(Locale(identifier: "it_IT"))
+            )
+            return "Avviso personalizzato · \(time)."
+        }
+        switch entry.reminderHours {
+        case 1: return "Inizia tra 1 ora."
+        case 24: return "Inizia tra 24 ore."
+        case 168: return "Inizia tra una settimana."
+        default:
+            return entry.reminderHours == 1
+                ? "Inizia tra 1 ora."
+                : "Inizia tra \(entry.reminderHours) ore."
+        }
+    }
+
+    private func notificationContent(for entry: CalendarEntry, fireDate: Date) -> UNMutableNotificationContent {
+        let category = category(entry)
+        let content = UNMutableNotificationContent()
+        content.title = "\(category.notificationEmoji) \(entry.title)"
+        if let eventDate = entry.date {
+            content.subtitle = "\(category.name) · \(eventDateDescription(eventDate, isAllDay: entry.isAllDay == true))"
+        } else {
+            content.subtitle = category.name
+        }
+
+        var body = advanceDescription(for: entry, fireDate: fireDate)
+        let note = entry.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !note.isEmpty {
+            let excerpt = String(note.prefix(120))
+            body += "\nNota: \(excerpt)"
+        }
+        content.body = body
+        content.sound = .default
+        content.interruptionLevel = .timeSensitive
+        content.relevanceScore = 1.0
+        content.threadIdentifier = "organizza-category-\(category.id.uuidString)"
+        content.summaryArgument = category.name
+        content.userInfo = ["entryID": entry.id.uuidString]
+        return content
+    }
+
+    private func birthdayRequest(
+        for groupID: UUID,
+        entries groupEntries: [CalendarEntry]
+    ) -> (fireDate: Date, request: UNNotificationRequest)? {
+        let birthdays = groupEntries.filter { $0.sourceKind == "birthday" }
+            .sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
+        guard let first = birthdays.first, let birthdayDate = first.date else { return nil }
+
+        let calendar = Calendar.current
+        let monthDay = calendar.dateComponents([.month, .day], from: birthdayDate)
+        guard let month = monthDay.month, let day = monthDay.day,
+              birthdays.allSatisfy({
+                  guard let date = $0.date else { return false }
+                  let components = calendar.dateComponents([.month, .day], from: date)
+                  return components.month == month && components.day == day
+              }) else { return nil }
+
+        var triggerComponents = DateComponents()
+        triggerComponents.calendar = calendar
+        triggerComponents.month = month
+        triggerComponents.day = day
+        triggerComponents.hour = 0
+        triggerComponents.minute = 0
+        triggerComponents.second = 0
+
+        let trigger = UNCalendarNotificationTrigger(dateMatching: triggerComponents, repeats: true)
+        guard let nextFireDate = trigger.nextTriggerDate(), nextFireDate > Date() else { return nil }
+
+        let category = category(first)
+        let personName = first.title.replacingOccurrences(of: "Compleanno di ", with: "")
+        let content = UNMutableNotificationContent()
+        let birthdayFormatter = DateFormatter()
+        birthdayFormatter.locale = Locale(identifier: "it_IT")
+        birthdayFormatter.dateFormat = "d MMMM"
+        let yearlyDateText = birthdayFormatter.string(from: birthdayDate)
+        content.title = "🎂 Compleanno di \(personName)"
+        content.subtitle = "\(category.name) · Ogni anno il \(yearlyDateText)"
+        content.body = "Oggi è il compleanno di \(personName)!"
+        content.sound = .default
+        content.interruptionLevel = .timeSensitive
+        content.relevanceScore = 1.0
+        content.threadIdentifier = "organizza-birthdays"
+        content.summaryArgument = category.name
+        content.userInfo = ["entryID": first.id.uuidString, "sourceKind": "birthday"]
+
+        let request = UNNotificationRequest(
+            identifier: "organizza-birthday-\(groupID.uuidString)",
+            content: content,
+            trigger: trigger
+        )
+        return (nextFireDate, request)
+    }
+
     func add(_ entry: CalendarEntry) {
         entries.append(entry)
         refreshNotifications()
@@ -216,25 +354,32 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
             grouping: entries.filter { $0.recurrenceGroupID != nil && $0.recurrenceFrequency != nil },
             by: { $0.recurrenceGroupID! }
         )
-        for (groupID, groupEntries) in recurringGroups {
+
+        // I compleanni sono ricorrenze annuali automatiche: una sola richiesta
+        // ripetuta a mezzanotte copre tutti gli anni senza dipendere dagli anticipi.
+        for (groupID, groupEntries) in recurringGroups where groupEntries.contains(where: { $0.sourceKind == "birthday" }) {
+            if let birthday = birthdayRequest(for: groupID, entries: groupEntries) {
+                scheduled.append(birthday)
+                handledEntryIDs.formUnion(groupEntries.map(\.id))
+            }
+        }
+
+        // Le altre serie semplici possono usare un singolo trigger ripetuto.
+        for (groupID, groupEntries) in recurringGroups where !groupEntries.contains(where: { $0.sourceKind == "birthday" }) {
             guard let repeating = repeatingRequest(for: groupID, entries: groupEntries) else { continue }
             scheduled.append(repeating)
             handledEntryIDs.formUnion(groupEntries.map(\.id))
         }
 
-        // Per serie finite o complesse programma progressivamente le prossime
-        // notifiche, in ordine cronologico. Le successive verranno ricaricate
-        // quando l'app torna attiva o quando cambia il calendario.
+        // Per le occorrenze singole e le serie finite programma le prossime
+        // notifiche in ordine cronologico, entro il margine del sistema iOS.
         for entry in entries where entry.reminderEnabled && !handledEntryIDs.contains(entry.id) {
             guard let eventDate = entry.date else { continue }
             let fireDate = entry.reminderDate
                 ?? eventDate.addingTimeInterval(-Double(entry.reminderHours * 3600))
             guard fireDate > now, fireDate < eventDate else { continue }
 
-            let content = UNMutableNotificationContent()
-            content.title = entry.title
-            content.body = "Hai un impegno in programma."
-            content.sound = .default
+            let content = notificationContent(for: entry, fireDate: fireDate)
             let components = Calendar.current.dateComponents(
                 [.year, .month, .day, .hour, .minute],
                 from: fireDate
@@ -323,10 +468,35 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
             return nil
         }
 
+        let category = category(first)
         let content = UNMutableNotificationContent()
-        content.title = first.title
-        content.body = "Hai un impegno in programma."
+        content.title = "\(category.notificationEmoji) \(first.title)"
+        let weekdayFormatter = DateFormatter()
+        weekdayFormatter.locale = Locale(identifier: "it_IT")
+        weekdayFormatter.dateFormat = "EEEE"
+        let weekdayText = weekdayFormatter.string(from: firstDate)
+        let timeFormatter = DateFormatter()
+        timeFormatter.locale = Locale(identifier: "it_IT")
+        timeFormatter.timeStyle = .short
+        let eventTime = timeFormatter.string(from: firstDate)
+        content.subtitle = "\(category.name) · Ogni \(weekdayText) alle \(eventTime)"
+        let advanceText: String
+        switch first.reminderHours {
+        case 1: advanceText = "1 ora"
+        case 24: advanceText = "24 ore"
+        case 168: advanceText = "una settimana"
+        default: advanceText = "\(first.reminderHours) ore"
+        }
+        var body = "Ti avvisiamo \(advanceText) prima dell'impegno."
+        let note = first.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !note.isEmpty { body += "\nNota: \(note.prefix(120))" }
+        content.body = body
         content.sound = .default
+        content.interruptionLevel = .timeSensitive
+        content.relevanceScore = 1.0
+        content.threadIdentifier = "organizza-category-\(category.id.uuidString)"
+        content.summaryArgument = category.name
+        content.userInfo = ["entryID": first.id.uuidString]
         let request = UNNotificationRequest(
             identifier: "organizza-series-\(groupID.uuidString)",
             content: content,
@@ -680,7 +850,13 @@ struct ContentView: View {
     }
 
     private func totalEntryRow(_ entry: CalendarEntry) -> some View {
-        HStack(alignment: .center, spacing: 10) {
+        let dateText: String = {
+            guard let date = entry.date else { return "Senza data" }
+            return entry.isAllDay == true
+                ? date.formatted(date: .abbreviated, time: .omitted)
+                : date.formatted(date: .abbreviated, time: .shortened)
+        }()
+        return HStack(alignment: .center, spacing: 10) {
             RoundedRectangle(cornerRadius: 3)
                 .fill(Color(hex: store.category(entry).hex))
                 .frame(width: 4, height: 38)
@@ -690,7 +866,7 @@ struct ContentView: View {
                     .foregroundStyle(p.primary)
                     .multilineTextAlignment(.leading)
                 HStack(spacing: 7) {
-                    Text(entry.date?.formatted(date: .abbreviated, time: .shortened) ?? "Senza data")
+                    Text(dateText)
                     Text("·")
                     Text(store.category(entry).name)
                     if entry.completed { Text("· Completato") }
@@ -712,7 +888,7 @@ struct ContentView: View {
                 let active = selectedCategories.contains(c.id)
                 HStack(spacing: 5) {
                     Button { if active { selectedCategories.remove(c.id) } else { selectedCategories.insert(c.id) } } label: {
-                        HStack(spacing: 6) { Circle().fill(Color(hex: c.hex)).frame(width: 8, height: 8); Text(c.name).font(.caption.bold()) }
+                        HStack(spacing: 6) { Text(c.notificationEmoji).font(.caption); Text(c.name).font(.caption.bold()) }
                             .padding(.leading, 11).padding(.vertical, 9)
                     }.buttonStyle(.plain).foregroundStyle(p.primary)
                     Button {
@@ -727,7 +903,15 @@ struct ContentView: View {
                 .overlay(Capsule().stroke(Color(hex: c.hex).opacity(0.65), lineWidth: 1))
                 .contextMenu {
                     Button("Modifica") { categoryEditorRequest = CategoryEditorRequest(category: c) }
-                    Button("Elimina", role: .destructive) { let fallback = store.ensureDefaultCategory(); for index in store.entries.indices where store.entries[index].categoryID == c.id { store.entries[index].categoryID = fallback }; store.categories.removeAll { $0.id == c.id }; selectedCategories.remove(c.id) }.disabled(c.name == "Predefinito")
+                    Button("Elimina", role: .destructive) {
+                        let fallback = store.ensureDefaultCategory()
+                        for index in store.entries.indices where store.entries[index].categoryID == c.id {
+                            store.entries[index].categoryID = fallback
+                        }
+                        store.categories.removeAll { $0.id == c.id }
+                        selectedCategories.remove(c.id)
+                        store.refreshNotifications()
+                    }.disabled(c.name == "Predefinito")
                 }
             }
             Button { categoryEditorRequest = CategoryEditorRequest(category: nil) } label: {
@@ -1205,6 +1389,7 @@ struct ContentView: View {
         }
 
         store.persist()
+        store.refreshNotifications()
         if presentReviewAfterCalendarRefresh {
             presentReviewAfterCalendarRefresh = false
             if !isHome && !showImportReview &&
@@ -2918,7 +3103,19 @@ struct EntryDetail: View {
                     Text(entry.notes).foregroundStyle(palette.secondary)
                 }
                 if entry.reminderEnabled {
-                    Label("Notifica \(entry.reminderHours) ore prima", systemImage: "bell")
+                    if let customDate = entry.reminderDate {
+                        Label(
+                            "Avviso personalizzato · \(customDate.formatted(date: .abbreviated, time: .shortened))",
+                            systemImage: "bell"
+                        )
+                    } else {
+                        let advance = entry.reminderHours == 1
+                            ? "1 ora"
+                            : entry.reminderHours == 168
+                                ? "1 settimana"
+                                : "\(entry.reminderHours) ore"
+                        Label("Notifica \(advance) prima", systemImage: "bell")
+                    }
                 }
                 Spacer()
                 if entry.isReadOnly {
@@ -3031,19 +3228,119 @@ private struct RecurrenceRangePicker: View {
 }
 
 struct CategoryEditor: View {
-    @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let category: AppCategory?; let palette: Palette
-    @State private var name = ""; @State private var hex = "D6A64B"
-    private let colors = ["3988DB","42A878","A875C9","D6A64B","E56A63","8B929B","D98AA7","4FA6A0","E07A5F","F2CC8F","81B29A","3D5A80","9B5DE5","F15BB5","00BBF9","00F5D4","6C757D","C1121F","386641","6A4C93","FF9F1C","2A9D8F","E76F51","577590"]
-    var body: some View { NavigationStack { Form { TextField("Nome categoria", text: $name); Section("Colore") { LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 6), spacing: 14) {
-                        ForEach(colors, id: \.self) { c in
-                            Button { hex = c } label: {
-                                Circle().fill(Color(hex: c)).frame(width: 36, height: 36)
-                                    .overlay(Circle().stroke(hex == c ? palette.primary : .clear, lineWidth: 3).padding(-3))
-                                    .overlay { if hex == c { Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(.white) } }
-                            }.buttonStyle(.plain)
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var store: CalendarStore
+    let category: AppCategory?
+    let palette: Palette
+    @State private var name = ""
+    @State private var hex = "D6A64B"
+    @State private var emoji = "📅"
+
+    private let emojiChoices = [
+        "📅", "🎓", "✈️", "🎉", "💼", "🔔",
+        "👤", "🎂", "🎊", "🏠", "🏥", "💪",
+        "🎮", "🍽️", "🚗", "🎵", "📚", "💰",
+        "🛒", "🏖️", "🎁", "❤️", "⚽", "🧳"
+    ]
+    private let colors = [
+        "3988DB","42A878","A875C9","D6A64B","E56A63","8B929B",
+        "D98AA7","4FA6A0","E07A5F","F2CC8F","81B29A","3D5A80",
+        "9B5DE5","F15BB5","00BBF9","00F5D4","6C757D","C1121F",
+        "386641","6A4C93","FF9F1C","2A9D8F","E76F51","577590"
+    ]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Nome categoria", text: $name)
+                Section("Emoji della categoria") {
+                    HStack(spacing: 14) {
+                        TextField("Emoji", text: $emoji)
+                            .font(.system(size: 34))
+                            .multilineTextAlignment(.center)
+                            .frame(width: 66, height: 52)
+                            .background(palette.control, in: RoundedRectangle(cornerRadius: 12))
+                        Text("Sarà mostrato nelle notifiche degli impegni associati a questo tag.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 6), spacing: 12) {
+                        ForEach(emojiChoices, id: \.self) { choice in
+                            Button { emoji = choice } label: {
+                                Text(choice)
+                                    .font(.system(size: 27))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        emoji == choice ? palette.control : .clear,
+                                        in: RoundedRectangle(cornerRadius: 10)
+                                    )
+                            }
+                            .buttonStyle(.plain)
                         }
-                    }.padding(.vertical, 8) } }.navigationTitle(category == nil ? "Nuova categoria" : "Modifica categoria").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annulla") { dismiss() } }; ToolbarItem(placement: .confirmationAction) { Button("Salva") { save() }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty) } }.onAppear { if let c = category { name = c.name; hex = c.hex } } }.tint(palette.gold) }
-    private func save() { if let c = category, let i = store.categories.firstIndex(where: { $0.id == c.id }) { store.categories[i].name = name; store.categories[i].hex = hex } else { store.categories.append(AppCategory(name: name, hex: hex)) }; dismiss() }
+                    }
+                    .padding(.vertical, 6)
+                }
+                Section("Colore") {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 6), spacing: 14) {
+                        ForEach(colors, id: \.self) { color in
+                            Button { hex = color } label: {
+                                Circle()
+                                    .fill(Color(hex: color))
+                                    .frame(width: 36, height: 36)
+                                    .overlay(Circle().stroke(hex == color ? palette.primary : .clear, lineWidth: 3).padding(-3))
+                                    .overlay {
+                                        if hex == color {
+                                            Image(systemName: "checkmark")
+                                                .font(.caption.bold())
+                                                .foregroundStyle(.white)
+                                        }
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 8)
+                }
+            }
+            .navigationTitle(category == nil ? "Nuova categoria" : "Modifica categoria")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Annulla") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Salva") { save() }
+                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty ||
+                                  emoji.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onAppear {
+                if let category {
+                    name = category.name
+                    hex = category.hex
+                    emoji = category.notificationEmoji
+                }
+            }
+        }
+        .tint(palette.gold)
+    }
+
+    private func save() {
+        let cleanedEmoji = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let category, let index = store.categories.firstIndex(where: { $0.id == category.id }) {
+            store.categories[index].name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            store.categories[index].hex = hex
+            store.categories[index].emoji = cleanedEmoji
+        } else {
+            store.categories.append(AppCategory(
+                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                hex: hex,
+                emoji: cleanedEmoji
+            ))
+        }
+        store.refreshNotifications()
+        dismiss()
+    }
 }
 struct ExpiredView: View {
     @Environment(\.dismiss) private var dismiss
