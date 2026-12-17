@@ -1149,7 +1149,6 @@ private struct WeeklyHorizontalCalendarGrid: View {
                 VStack(spacing: 0) {
                     timeRuler
                     ForEach(dayLayouts) { day in
-                        if !day.allDayEntries.isEmpty { allDayTrack(day) }
                         dayTrack(day)
                     }
                 }
@@ -1169,16 +1168,6 @@ private struct WeeklyHorizontalCalendarGrid: View {
                 .foregroundStyle(palette.secondary)
                 .frame(width: dateColumnWidth, height: headerHeight)
             ForEach(dayLayouts) { day in
-                if !day.allDayEntries.isEmpty {
-                    Text("TUTTO\nIL GIORNO")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(palette.secondary)
-                        .multilineTextAlignment(.center)
-                        .frame(width: dateColumnWidth, height: day.allDayHeight)
-                        .overlay(alignment: .bottom) {
-                            Rectangle().fill(palette.border).frame(height: 0.6)
-                        }
-                }
                 Button { onSelectDate(day.date) } label: {
                     VStack(spacing: 3) {
                         Text(day.date.formatted(.dateTime.weekday(.abbreviated)).uppercased())
@@ -1188,7 +1177,7 @@ private struct WeeklyHorizontalCalendarGrid: View {
                             .font(.system(size: 16, weight: .semibold, design: .rounded))
                             .foregroundStyle(Calendar.current.isDate(day.date, inSameDayAs: selectedDate) ? palette.gold : palette.primary)
                     }
-                    .frame(width: dateColumnWidth, height: day.rowHeight)
+                    .frame(width: dateColumnWidth, height: day.rowHeight + day.allDayHeight)
                     .background(Calendar.current.isDateInToday(day.date) ? palette.gold.opacity(0.10) : .clear)
                     .contentShape(Rectangle())
                 }
@@ -1251,29 +1240,35 @@ private struct WeeklyHorizontalCalendarGrid: View {
     }
 
     private func dayTrack(_ day: WeeklyTimelineDay) -> some View {
-        ZStack(alignment: .topLeading) {
-            HStack(spacing: 0) {
-                ForEach(0..<24, id: \.self) { hour in
-                    Rectangle()
-                        .fill(palette.border.opacity(hour.isMultiple(of: 3) ? 0.65 : 0.30))
-                        .frame(width: hourWidth, height: day.rowHeight)
+        VStack(spacing: 0) {
+            if !day.allDayEntries.isEmpty {
+                allDayTrack(day)
+            }
+            ZStack(alignment: .topLeading) {
+                HStack(spacing: 0) {
+                    ForEach(0..<24, id: \.self) { hour in
+                        Rectangle()
+                            .fill(palette.border.opacity(hour.isMultiple(of: 3) ? 0.65 : 0.30))
+                            .frame(width: hourWidth, height: day.rowHeight)
+                    }
+                }
+
+                ForEach(day.segments) { segment in
+                    timelineCard(segment)
+                        .frame(width: segmentWidth(segment), height: eventHeight)
+                        .offset(
+                            x: segmentX(segment),
+                            y: 5 + CGFloat(segment.lane) * (eventHeight + laneSpacing)
+                        )
                 }
             }
-
-            ForEach(day.segments) { segment in
-                timelineCard(segment)
-                    .frame(width: segmentWidth(segment), height: eventHeight)
-                    .offset(
-                        x: segmentX(segment),
-                        y: 5 + CGFloat(segment.lane) * (eventHeight + laneSpacing)
-                    )
+            .frame(width: timelineWidth, height: day.rowHeight, alignment: .topLeading)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(palette.border).frame(height: 0.7)
             }
+            .clipped()
         }
-        .frame(width: timelineWidth, height: day.rowHeight, alignment: .topLeading)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(palette.border).frame(height: 0.7)
-        }
-        .clipped()
+        .frame(width: timelineWidth, height: day.rowHeight + day.allDayHeight, alignment: .topLeading)
     }
 
     private func minuteOfDay(_ date: Date) -> Double {
@@ -1844,7 +1839,20 @@ struct MonthWeekRow: View {
             guard let rawStart = entry.date else { return nil }
             let rawEnd = entry.endDate ?? rawStart
             let start = cal.startOfDay(for: rawStart)
-            let end = cal.startOfDay(for: rawEnd)
+            // Gli eventi all-day memorizzano una fine esclusiva:
+            // un evento il 16 che termina il 17 alle 00:00 occupa solo il 16.
+            let effectiveEnd: Date
+            if entry.isAllDay == true {
+                if rawEnd > rawStart {
+                    effectiveEnd = cal.date(byAdding: .second, value: -1, to: rawEnd)
+                        ?? rawEnd.addingTimeInterval(-1)
+                } else {
+                    effectiveEnd = start
+                }
+            } else {
+                effectiveEnd = rawEnd
+            }
+            let end = cal.startOfDay(for: effectiveEnd)
             guard start <= weekEnd && end >= weekStart else { return nil }
             let startColumn = max(0, cal.dateComponents([.day], from: weekStart, to: start).day ?? 0)
             let endColumn = min(6, cal.dateComponents([.day], from: weekStart, to: end).day ?? 6)
