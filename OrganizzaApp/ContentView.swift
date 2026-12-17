@@ -227,8 +227,12 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
         let category = category(first)
         let personName = first.title.replacingOccurrences(of: "Compleanno di ", with: "")
         let content = UNMutableNotificationContent()
+        let birthdayFormatter = DateFormatter()
+        birthdayFormatter.locale = Locale(identifier: "it_IT")
+        birthdayFormatter.dateFormat = "d MMMM"
+        let yearlyDateText = birthdayFormatter.string(from: birthdayDate)
         content.title = "🎂 Compleanno di \(personName)"
-        content.subtitle = "\(category.name) · Ogni anno il \(birthdayDate.formatted(Date.FormatStyle(date: .long, time: .omitted).locale(Locale(identifier: "it_IT"))))"
+        content.subtitle = "\(category.name) · Ogni anno il \(yearlyDateText)"
         content.body = "Oggi è il compleanno di \(personName)!"
         content.sound = .default
         content.interruptionLevel = .timeSensitive
@@ -844,7 +848,12 @@ struct ContentView: View {
                     .foregroundStyle(p.primary)
                     .multilineTextAlignment(.leading)
                 HStack(spacing: 7) {
-                    Text(entry.date?.formatted(date: .abbreviated, time: .shortened) ?? "Senza data")
+                    Text({
+                        guard let date = entry.date else { return "Senza data" }
+                        return entry.isAllDay == true
+                            ? date.formatted(date: .abbreviated, time: .omitted)
+                            : date.formatted(date: .abbreviated, time: .shortened)
+                    }())
                     Text("·")
                     Text(store.category(entry).name)
                     if entry.completed { Text("· Completato") }
@@ -881,7 +890,15 @@ struct ContentView: View {
                 .overlay(Capsule().stroke(Color(hex: c.hex).opacity(0.65), lineWidth: 1))
                 .contextMenu {
                     Button("Modifica") { categoryEditorRequest = CategoryEditorRequest(category: c) }
-                    Button("Elimina", role: .destructive) { let fallback = store.ensureDefaultCategory(); for index in store.entries.indices where store.entries[index].categoryID == c.id { store.entries[index].categoryID = fallback }; store.categories.removeAll { $0.id == c.id }; selectedCategories.remove(c.id) }.disabled(c.name == "Predefinito")
+                    Button("Elimina", role: .destructive) {
+                        let fallback = store.ensureDefaultCategory()
+                        for index in store.entries.indices where store.entries[index].categoryID == c.id {
+                            store.entries[index].categoryID = fallback
+                        }
+                        store.categories.removeAll { $0.id == c.id }
+                        selectedCategories.remove(c.id)
+                        store.refreshNotifications()
+                    }.disabled(c.name == "Predefinito")
                 }
             }
             Button { categoryEditorRequest = CategoryEditorRequest(category: nil) } label: {
@@ -3073,7 +3090,19 @@ struct EntryDetail: View {
                     Text(entry.notes).foregroundStyle(palette.secondary)
                 }
                 if entry.reminderEnabled {
-                    Label("Notifica \(entry.reminderHours) ore prima", systemImage: "bell")
+                    if let customDate = entry.reminderDate {
+                        Label(
+                            "Avviso personalizzato · \(customDate.formatted(date: .abbreviated, time: .shortened))",
+                            systemImage: "bell"
+                        )
+                    } else {
+                        let advance = entry.reminderHours == 1
+                            ? "1 ora"
+                            : entry.reminderHours == 168
+                                ? "1 settimana"
+                                : "\(entry.reminderHours) ore"
+                        Label("Notifica \(advance) prima", systemImage: "bell")
+                    }
                 }
                 Spacer()
                 if entry.isReadOnly {
