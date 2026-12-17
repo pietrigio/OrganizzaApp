@@ -15,7 +15,7 @@ struct AskOrganizzaIntent: AppIntent {
     var question: String
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Rispondi a \.$question")
+        Summary("Rispondi a \(\.$question)")
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
