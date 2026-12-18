@@ -57,12 +57,10 @@ struct AskOrganizzaIntent: AppIntent {
 
         // La scheda è uno SnippetIntent autonomo: iOS ne gestisce il ciclo
         // di vita e la mantiene visibile finché l'utente non la chiude.
-        let supportingDialog = totalCount > 0
-            ? "Ecco gli impegni trovati."
-            : answer
-
+        // Il dialogo dinamico usa l'inizializzatore stringLiteral, compatibile
+        // con una risposta calcolata in fase di esecuzione.
         return .result(
-            dialog: IntentDialog(full: answer, supporting: supportingDialog),
+            dialog: IntentDialog(stringLiteral: answer),
             snippetIntent: OrganizzaAgendaSnippetIntent(
                 entryIDs: entryIDs,
                 heading: resultHeading,
