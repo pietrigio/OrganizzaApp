@@ -64,7 +64,7 @@ struct AskOrganizzaIntent: AppIntent {
         }
 
         return .result(
-            dialog: IntentDialog(dialogText),
+            dialog: IntentDialog(stringLiteral: dialogText),
             snippetIntent: OrganizzaAgendaSnippetIntent(
                 entryIDs: ids,
                 heading: resultHeading,
