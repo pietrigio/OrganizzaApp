@@ -59,6 +59,114 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     var sourceSeriesIdentifier: String? = nil
 }
 
+
+private func normalizedImportedHolidayTitle(_ title: String?) -> String {
+    let folded = (title ?? "").folding(
+        options: [.diacriticInsensitive, .caseInsensitive],
+        locale: Locale(identifier: "it_IT")
+    )
+    let words = folded.unicodeScalars.map { scalar -> String in
+        CharacterSet.alphanumerics.contains(scalar) ? String(scalar) : " "
+    }
+    return words.joined()
+        .split(whereSeparator: \.isWhitespace)
+        .joined(separator: " ")
+}
+
+private func isFullCivilDayTimeBlock(
+    startDate: Date,
+    endDate: Date?,
+    calendar: Calendar
+) -> Bool {
+    guard let endDate else { return false }
+    let startComponents = calendar.dateComponents([.hour, .minute], from: startDate)
+    guard startComponents.hour == 0, startComponents.minute == 0 else { return false }
+
+    let dayStart = calendar.startOfDay(for: startDate)
+    guard let followingDay = calendar.date(byAdding: .day, value: 1, to: dayStart) else {
+        return false
+    }
+
+    let endComponents = calendar.dateComponents([.hour, .minute], from: endDate)
+    let endsAtLastMinute = calendar.isDate(endDate, inSameDayAs: dayStart)
+        && endComponents.hour == 23
+        && (endComponents.minute ?? 0) >= 58
+    let endsAtNextMidnight = calendar.isDate(endDate, inSameDayAs: followingDay)
+        && endComponents.hour == 0
+        && endComponents.minute == 0
+
+    return endsAtLastMinute || endsAtNextMidnight
+}
+
+private func areDuplicateHolidayCopies(
+    _ first: CalendarEntry,
+    _ second: CalendarEntry,
+    calendar: Calendar = .current
+) -> Bool {
+    guard first.sourceKind == "holiday",
+          second.sourceKind == "holiday",
+          normalizedImportedHolidayTitle(first.title)
+            == normalizedImportedHolidayTitle(second.title),
+          !normalizedImportedHolidayTitle(first.title).isEmpty else {
+        return false
+    }
+
+    let allDayEntry: CalendarEntry
+    let timedEntry: CalendarEntry
+    if first.isAllDay == true && second.isAllDay == false {
+        allDayEntry = first
+        timedEntry = second
+    } else if second.isAllDay == true && first.isAllDay == false {
+        allDayEntry = second
+        timedEntry = first
+    } else {
+        return false
+    }
+
+    guard let allDayDate = allDayEntry.date,
+          let timedDate = timedEntry.date,
+          calendar.isDate(allDayDate, inSameDayAs: timedDate) else {
+        return false
+    }
+
+    return isFullCivilDayTimeBlock(
+        startDate: timedDate,
+        endDate: timedEntry.endDate,
+        calendar: calendar
+    )
+}
+
+private func removingDuplicateHolidayCopies(_ entries: [CalendarEntry]) -> [CalendarEntry] {
+    var result: [CalendarEntry] = []
+    result.reserveCapacity(entries.count)
+
+    for entry in entries {
+        guard entry.sourceKind == "holiday" else {
+            result.append(entry)
+            continue
+        }
+
+        if let duplicateIndex = result.firstIndex(where: {
+            areDuplicateHolidayCopies(entry, $0)
+        }) {
+            // Conserva sempre la copia correttamente marcata "Tutto il giorno".
+            if entry.isAllDay == true && result[duplicateIndex].isAllDay != true {
+                result[duplicateIndex] = entry
+            }
+            continue
+        }
+
+        result.append(entry)
+    }
+
+    return result
+}
+
+private func isHolidayCalendarName(_ name: String) -> Bool {
+    let normalized = normalizedImportedHolidayTitle(name)
+    return normalized.contains("festivita") || normalized.contains("holiday")
+}
+
 @MainActor final class CalendarStore: ObservableObject {
     static let shared = CalendarStore()
     @Published var categories: [AppCategory] { didSet { persist() } }
@@ -85,7 +193,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
             categories = [AppCategory(name: "Predefinito", hex: "8B929B"), AppCategory(name: "Università", hex: "3988DB"), AppCategory(name: "Viaggi", hex: "D6A64B"), AppCategory(name: "Svago", hex: "A875C9"), AppCategory(name: "Lavoro", hex: "42A878"), AppCategory(name: "Promemoria", hex: "E56A63"), AppCategory(name: "Personale", hex: "8B929B"), AppCategory(name: "Compleanni", hex: "D98AA7")]
         }
         if let data = d.data(forKey: entryKey), let value = try? JSONDecoder().decode([CalendarEntry].self, from: data) {
-            entries = value.map { item in
+            let migratedEntries = value.map { item in
                 var migrated = item
                 if migrated.recurrenceSeriesID == nil {
                     migrated.recurrenceSeriesID = migrated.recurrenceGroupID
@@ -110,6 +218,14 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
                     migrated.reminderHours = 0
                 }
                 return migrated
+            }
+            // Ripulisce i doppioni già salvati: festività all-day e copia oraria
+            // 00:00–23:59 dello stesso giorno rappresentano un solo impegno.
+            let cleanedEntries = removingDuplicateHolidayCopies(migratedEntries)
+            entries = cleanedEntries
+            if cleanedEntries != migratedEntries,
+               let cleanedData = try? JSONEncoder().encode(cleanedEntries) {
+                d.set(cleanedData, forKey: entryKey)
             }
         } else {
             entries = []
@@ -1054,12 +1170,64 @@ struct ContentView: View {
                 let stableID = externalID.isEmpty ? event.calendarItemIdentifier : externalID
                 return "\(event.calendar.calendarIdentifier)::\(stableID)"
             }
-            let events = eventStore.events(matching: predicate).filter { event in
+            let fetchedEvents = eventStore.events(matching: predicate).filter { event in
                 let calendarName = event.calendar.title.lowercased()
-                let identifier = event.eventIdentifier ?? event.calendarItemIdentifier
                 return !calendarName.contains("compleann") &&
-                    !calendarName.contains("birthday") &&
-                    !store.isCalendarEventExcluded(identifier) &&
+                    !calendarName.contains("birthday")
+            }
+
+            func isDuplicateHolidayEvent(_ first: EKEvent, _ second: EKEvent) -> Bool {
+                guard isHolidayCalendarName(first.calendar.title),
+                      isHolidayCalendarName(second.calendar.title),
+                      normalizedImportedHolidayTitle(first.title)
+                        == normalizedImportedHolidayTitle(second.title),
+                      !normalizedImportedHolidayTitle(first.title).isEmpty else {
+                    return false
+                }
+
+                let allDayEvent: EKEvent
+                let timedEvent: EKEvent
+                if first.isAllDay && !second.isAllDay {
+                    allDayEvent = first
+                    timedEvent = second
+                } else if second.isAllDay && !first.isAllDay {
+                    allDayEvent = second
+                    timedEvent = first
+                } else {
+                    return false
+                }
+
+                let calendar = Calendar.current
+                guard calendar.isDate(allDayEvent.startDate, inSameDayAs: timedEvent.startDate) else {
+                    return false
+                }
+                return isFullCivilDayTimeBlock(
+                    startDate: timedEvent.startDate,
+                    endDate: timedEvent.endDate,
+                    calendar: calendar
+                )
+            }
+
+            // Prima normalizza le copie fra calendari diversi, poi applica le
+            // esclusioni: se una copia è stata eliminata dall'utente, non rientra
+            // sotto forma dell'altra rappresentazione della stessa festività.
+            var canonicalEvents: [EKEvent] = []
+            canonicalEvents.reserveCapacity(fetchedEvents.count)
+            for event in fetchedEvents {
+                if let duplicateIndex = canonicalEvents.firstIndex(where: {
+                    isDuplicateHolidayEvent(event, $0)
+                }) {
+                    if event.isAllDay && !canonicalEvents[duplicateIndex].isAllDay {
+                        canonicalEvents[duplicateIndex] = event
+                    }
+                    continue
+                }
+                canonicalEvents.append(event)
+            }
+
+            let events = canonicalEvents.filter { event in
+                let identifier = event.eventIdentifier ?? event.calendarItemIdentifier
+                return !store.isCalendarEventExcluded(identifier) &&
                     !store.isCalendarSeriesExcluded(seriesKey(for: event))
             }
             let eventCategory = store.ensureDefaultCategory()
@@ -1204,9 +1372,7 @@ struct ContentView: View {
                     ? event.title!
                     : "Evento senza titolo"
                 let calendarName = event.calendar.title.lowercased()
-                let isHoliday = calendarName.contains("festività") ||
-                    calendarName.contains("festivita") ||
-                    calendarName.contains("holiday")
+                let isHoliday = isHolidayCalendarName(event.calendar.title)
 
                 insertedEvents.append(CalendarEntry(
                     title: incomingTitle,
@@ -1232,8 +1398,9 @@ struct ContentView: View {
             }
 
             for occurrence in repairedOccurrences { store.update(occurrence) }
-            if !insertedEvents.isEmpty {
-                store.entries.append(contentsOf: insertedEvents)
+            let mergedEntries = removingDuplicateHolidayCopies(store.entries + insertedEvents)
+            if mergedEntries != store.entries {
+                store.entries = mergedEntries
             }
         } catch {
             let status = EKEventStore.authorizationStatus(for: .event)
