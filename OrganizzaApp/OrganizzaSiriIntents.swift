@@ -122,7 +122,6 @@ struct OrganizzaAgendaSnippetIntent: SnippetIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ShowsSnippetView {
-        let requestedIDs = Set(entryIDs.split(separator: ",").map(String.init))
         let snapshot = await MainActor.run { () -> ([CalendarEntry], [AppCategory]) in
             let defaults = UserDefaults.standard
             let decoder = JSONDecoder()
