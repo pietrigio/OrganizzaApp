@@ -99,18 +99,23 @@ private enum AgendaSiriAnswer {
         calendar.timeZone = .current
         calendar.firstWeekday = 2
 
-        let dateRange = detectDateRange(in: normalizedQuestion, now: now, calendar: calendar)
+        var dateRange = detectDateRange(in: normalizedQuestion, now: now, calendar: calendar)
         let category = detectCategory(in: normalizedQuestion, categories: categories)
         let asksForReminders = containsPhrase("promemoria", in: normalizedQuestion)
             || containsPhrase("reminder", in: normalizedQuestion)
+        let asksWithoutDate = containsPhrase("senza data", in: normalizedQuestion)
+            || containsPhrase("senza una data", in: normalizedQuestion)
         let titleQuery = extractTitleQuery(
             from: normalizedQuestion,
             category: category,
             dateRange: dateRange
         )
 
-        guard dateRange != nil || category != nil || !titleQuery.isEmpty else {
-            return helpMessage
+        // Una domanda generica come "che impegni ho?" mostra automaticamente
+        // i prossimi sette giorni, invece di richiedere una formula precisa.
+        if dateRange == nil && category == nil && titleQuery.isEmpty
+            && !asksForReminders && !asksWithoutDate {
+            dateRange = defaultUpcomingRange(now: now, calendar: calendar)
         }
 
         var results = entries.filter {
@@ -129,6 +134,10 @@ private enum AgendaSiriAnswer {
             }
         } else if asksForReminders {
             results = results.filter { $0.sourceKind == "reminder" }
+        }
+
+        if asksWithoutDate {
+            results = results.filter { $0.date == nil }
         }
 
         if let dateRange {
@@ -231,6 +240,20 @@ private enum AgendaSiriAnswer {
             .first
     }
 
+    private static func defaultUpcomingRange(
+        now: Date,
+        calendar: Calendar
+    ) -> SiriAgendaDateRange {
+        let start = calendar.startOfDay(for: now)
+        let end = calendar.date(byAdding: .day, value: 7, to: start)
+            ?? start.addingTimeInterval(7 * 24 * 60 * 60)
+        return SiriAgendaDateRange(
+            start: start,
+            end: end,
+            label: "Nei prossimi sette giorni"
+        )
+    }
+
     private static func detectDateRange(
         in question: String,
         now: Date,
@@ -252,8 +275,24 @@ private enum AgendaSiriAnswer {
         if containsPhrase("domani", in: question) {
             return oneDay(1, label: "Domani")
         }
-        if containsPhrase("oggi", in: question) {
+        if containsPhrase("oggi", in: question)
+            || containsPhrase("stasera", in: question)
+            || containsPhrase("questa sera", in: question)
+            || containsPhrase("stanotte", in: question) {
             return oneDay(0, label: "Oggi")
+        }
+
+        if containsPhrase("questo weekend", in: question)
+            || containsPhrase("nel weekend", in: question)
+            || containsPhrase("fine settimana", in: question) {
+            let weekday = calendar.component(.weekday, from: today)
+            let daysUntilSaturday = (7 - weekday + 7) % 7
+            let saturdayOffset = daysUntilSaturday == 0 ? 0 : daysUntilSaturday
+            guard let start = calendar.date(byAdding: .day, value: saturdayOffset, to: today),
+                  let end = calendar.date(byAdding: .day, value: 2, to: start) else {
+                return nil
+            }
+            return SiriAgendaDateRange(start: start, end: end, label: "Questo weekend")
         }
 
         let weekday = calendar.component(.weekday, from: today)
@@ -410,7 +449,9 @@ private enum AgendaSiriAnswer {
             "mese prossimo", "questo mese", "mese corrente",
             "nei prossimi sette giorni", "nei prossimi 7 giorni",
             "prossimi sette giorni", "prossimi 7 giorni",
-            "dopodomani", "domani", "oggi",
+            "senza una data", "senza data",
+            "dopodomani", "domani", "oggi", "stasera", "questa sera", "stanotte",
+            "questo weekend", "nel weekend", "fine settimana",
             "lunedi", "martedi", "mercoledi", "giovedi",
             "venerdi", "sabato", "domenica"
         ]
