@@ -1,9 +1,10 @@
 import AppIntents
 import Foundation
+import SwiftUI
 
+@available(iOS 26.0, *)
 struct AskOrganizzaIntent: AppIntent {
     static var title: LocalizedStringResource = "Chiedi a Organizza"
-    static var openAppWhenRun: Bool = true
     static var description = IntentDescription(
         "Consulta gli impegni di Organizza per data, titolo, categoria e ricorrenze."
     )
@@ -19,10 +20,10 @@ struct AskOrganizzaIntent: AppIntent {
         Summary("Rispondi a \(\.$question)")
     }
 
-    func perform() async throws -> some IntentResult & ProvidesDialog {
+    func perform() async throws -> some IntentResult & ProvidesDialog & ShowsSnippetIntent {
         let prompt = question.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Legge esplicitamente lo snapshot persistito da Organizza.
+        // Legge esclusivamente lo snapshot locale di Organizza.
         // Non interroga EventKit, Apple Calendar o Apple Reminders.
         let snapshot = await MainActor.run { () -> ([CalendarEntry], [AppCategory]) in
             let defaults = UserDefaults.standard
@@ -39,16 +40,42 @@ struct AskOrganizzaIntent: AppIntent {
             )
         }
 
+        var matchingIDs: [String] = []
+        var resultHeading = "Risultati"
+        var totalCount = 0
+
         let answer = AgendaSiriAnswer.make(
             question: prompt,
             entries: snapshot.0,
             categories: snapshot.1,
             now: Date()
+        ) { matches, heading, count in
+            matchingIDs = matches.map { $0.id.uuidString }
+            resultHeading = heading
+            totalCount = count
+        }
+
+        let ids = matchingIDs.joined(separator: ",")
+        let dialogText: String
+        if totalCount > 0 {
+            dialogText = "Ho trovato \(totalCount) impegni. Ecco la tua agenda."
+        } else {
+            dialogText = answer
+        }
+
+        return .result(
+            dialog: IntentDialog(dialogText),
+            snippetIntent: OrganizzaAgendaSnippetIntent(
+                entryIDs: ids,
+                heading: resultHeading,
+                totalCount: totalCount,
+                emptyMessage: answer
+            )
         )
-        return .result(dialog: IntentDialog("Organizza dice: \(answer)"))
     }
 }
 
+@available(iOS 26.0, *)
 struct OrganizzaAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -59,6 +86,299 @@ struct OrganizzaAppShortcuts: AppShortcutsProvider {
             shortTitle: "Chiedi a Organizza",
             systemImageName: "calendar"
         )
+    }
+}
+
+@available(iOS 26.0, *)
+struct OrganizzaAgendaSnippetIntent: SnippetIntent {
+    static var title: LocalizedStringResource = "Agenda di Organizza"
+    static var isDiscoverable: Bool = false
+
+    @Parameter(title: "Identificativi degli impegni")
+    var entryIDs: String
+
+    @Parameter(title: "Titolo")
+    var heading: String
+
+    @Parameter(title: "Numero totale")
+    var totalCount: Int
+
+    @Parameter(title: "Messaggio")
+    var emptyMessage: String
+
+    init() {
+        entryIDs = ""
+        heading = "Risultati"
+        totalCount = 0
+        emptyMessage = "Nessun impegno trovato."
+    }
+
+    init(entryIDs: String, heading: String, totalCount: Int, emptyMessage: String) {
+        self.entryIDs = entryIDs
+        self.heading = heading
+        self.totalCount = totalCount
+        self.emptyMessage = emptyMessage
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ShowsSnippetView {
+        let requestedIDs = Set(entryIDs.split(separator: ",").map(String.init))
+        let snapshot = await MainActor.run { () -> ([CalendarEntry], [AppCategory]) in
+            let defaults = UserDefaults.standard
+            let decoder = JSONDecoder()
+            let entries = defaults.data(forKey: "organizza.entries")
+                .flatMap { try? decoder.decode([CalendarEntry].self, from: $0) }
+                ?? CalendarStore.shared.entries
+            let categories = defaults.data(forKey: "organizza.categories")
+                .flatMap { try? decoder.decode([AppCategory].self, from: $0) }
+                ?? CalendarStore.shared.categories
+            return (entries, categories)
+        }
+
+        let byID = Dictionary(uniqueKeysWithValues: snapshot.0.map { ($0.id.uuidString, $0) })
+        let selectedEntries = entryIDs.split(separator: ",").compactMap { byID[String($0)] }
+        let items = selectedEntries.map { entry -> SiriAgendaSnippetItem in
+            let category = snapshot.1.first(where: { $0.id == entry.categoryID })
+            return SiriAgendaSnippetItem(
+                id: entry.id.uuidString,
+                title: entry.title,
+                date: entry.date,
+                endDate: entry.endDate,
+                isAllDay: entry.isAllDay == true,
+                categoryName: category?.name ?? "Predefinito",
+                categoryHex: category?.hex ?? "8B929B"
+            )
+        }
+
+        // L'insieme viene ricostruito nell'ordine della ricerca, non nell'ordine
+        // casuale del dizionario, così l'agenda resta cronologica.
+        let orderedItems = entryIDs.split(separator: ",").compactMap { id in
+            items.first(where: { $0.id == String(id) })
+        }
+
+        return .result(
+            view: OrganizzaAgendaSnippetView(
+                heading: heading,
+                totalCount: totalCount,
+                items: orderedItems,
+                emptyMessage: emptyMessage
+            )
+        )
+    }
+}
+
+private struct SiriAgendaSnippetItem: Identifiable {
+    let id: String
+    let title: String
+    let date: Date?
+    let endDate: Date?
+    let isAllDay: Bool
+    let categoryName: String
+    let categoryHex: String
+}
+
+@available(iOS 26.0, *)
+private struct OrganizzaAgendaSnippetView: View {
+    let heading: String
+    let totalCount: Int
+    let items: [SiriAgendaSnippetItem]
+    let emptyMessage: String
+
+    private struct DayGroup: Identifiable {
+        let id: String
+        let date: Date?
+        let items: [SiriAgendaSnippetItem]
+    }
+
+    private var dayGroups: [DayGroup] {
+        var groups: [DayGroup] = []
+        for item in items {
+            let day = item.date.map { Calendar.current.startOfDay(for: $0) }
+            let key = day.map { String(Int($0.timeIntervalSince1970)) } ?? "undated"
+            if let last = groups.indices.last, groups[last].id == key {
+                let previous = groups[last]
+                groups[last] = DayGroup(
+                    id: previous.id,
+                    date: previous.date,
+                    items: previous.items + [item]
+                )
+            } else {
+                groups.append(DayGroup(id: key, date: day, items: [item]))
+            }
+        }
+        return groups
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            header
+
+            if items.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "calendar.badge.exclamationmark")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                    Text(emptyMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 8)
+            } else {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 13) {
+                        ForEach(dayGroups) { group in
+                            daySection(group)
+                        }
+                    }
+                }
+                .frame(maxHeight: 420)
+
+                if totalCount > items.count {
+                    Text("Mostrati \(items.count) di \(totalCount) impegni")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+        }
+        .padding(15)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
+    }
+
+    private var header: some View {
+        HStack(spacing: 11) {
+            Image(systemName: "calendar")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(Color(hex: "D7B66E"))
+                .frame(width: 38, height: 38)
+                .background(Color(hex: "D7B66E").opacity(0.16), in: RoundedRectangle(cornerRadius: 11))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Organizza")
+                    .font(.headline.weight(.bold))
+                Text(heading)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 4)
+
+            Text("\(totalCount)")
+                .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color(hex: "D7B66E").opacity(0.18), in: Capsule())
+        }
+    }
+
+    @ViewBuilder
+    private func daySection(_ group: DayGroup) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            dateColumn(group.date)
+                .frame(width: 48)
+
+            VStack(spacing: 7) {
+                ForEach(group.items) { item in
+                    eventRow(item)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func dateColumn(_ date: Date?) -> some View {
+        if let date {
+            VStack(spacing: 1) {
+                Text(date.formatted(.dateTime.weekday(.abbreviated)).uppercased())
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Text(date.formatted(.dateTime.day()))
+                    .font(.system(size: 23, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(.primary)
+                Text(date.formatted(.dateTime.month(.abbreviated)).uppercased())
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 8)
+        } else {
+            VStack(spacing: 2) {
+                Image(systemName: "tray")
+                    .font(.caption)
+                Text("SENZA\nDATA")
+                    .font(.system(size: 8, weight: .bold))
+                    .multilineTextAlignment(.center)
+            }
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 10)
+        }
+    }
+
+    private func eventRow(_ item: SiriAgendaSnippetItem) -> some View {
+        HStack(alignment: .center, spacing: 9) {
+            Text(timeLabel(for: item))
+                .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 66, alignment: .trailing)
+                .fixedSize(horizontal: true, vertical: false)
+
+            RoundedRectangle(cornerRadius: 2)
+                .fill(Color(hex: item.categoryHex))
+                .frame(width: 4)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(3)
+
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(Color(hex: item.categoryHex))
+                        .frame(width: 5, height: 5)
+                    Text(item.categoryName)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 11))
+    }
+
+    private func timeLabel(for item: SiriAgendaSnippetItem) -> String {
+        guard let date = item.date else { return "—" }
+        if item.isAllDay { return "Tutto il giorno" }
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "it_IT")
+        formatter.timeStyle = .short
+        let start = formatter.string(from: date)
+
+        guard let end = item.endDate, end > date.addingTimeInterval(60) else {
+            return start
+        }
+
+        if Calendar.current.isDate(date, inSameDayAs: end) {
+            return "\(start)–\(formatter.string(from: end))"
+        }
+
+        let endDate = DateFormatter()
+        endDate.locale = Locale(identifier: "it_IT")
+        endDate.dateFormat = "d MMM"
+        return "\(start) · fino al \(endDate.string(from: end))"
     }
 }
 
@@ -89,10 +409,14 @@ private enum AgendaSiriAnswer {
         question: String,
         entries: [CalendarEntry],
         categories: [AppCategory],
-        now: Date
+        now: Date,
+        onResults: (([CalendarEntry], String, Int) -> Void)? = nil
     ) -> String {
         let normalizedQuestion = normalize(question)
-        guard !normalizedQuestion.isEmpty else { return helpMessage }
+        guard !normalizedQuestion.isEmpty else {
+            onResults?([], helpMessage, 0)
+            return helpMessage
+        }
 
         var calendar = Calendar(identifier: .gregorian)
         calendar.locale = italianLocale
@@ -188,7 +512,9 @@ private enum AgendaSiriAnswer {
         }
 
         guard !results.isEmpty else {
-            return noResultsMessage(range: dateRange, category: category, titleQuery: titleQuery)
+            let message = noResultsMessage(range: dateRange, category: category, titleQuery: titleQuery)
+            onResults?([], message, 0)
+            return message
         }
 
         let totalCount = results.count
@@ -200,12 +526,11 @@ private enum AgendaSiriAnswer {
             category: category,
             titleQuery: titleQuery
         )
-        let list = calendarStyleList(visibleResults, calendar: calendar)
-        let remainder = totalCount > visibleResults.count
-            ? "\n\nE altri \(totalCount - visibleResults.count) impegni."
-            : ""
 
-        return "\(introduction)\n\n\(list)\(remainder)"
+        // La scheda Siri riceve tutti i risultati (fino a 40), non il
+        // riassunto testuale limitato agli 8 elementi pronunciabili.
+        onResults?(Array(results.prefix(40)), introduction, totalCount)
+        return introduction
     }
 
     private static var helpMessage: String {
@@ -535,65 +860,6 @@ private enum AgendaSiriAnswer {
                 }
             }
         }
-    }
-
-    private struct DayGroup {
-        let date: Date?
-        var entries: [CalendarEntry]
-    }
-
-    private static func calendarStyleList(
-        _ entries: [CalendarEntry],
-        calendar: Calendar
-    ) -> String {
-        var groups: [DayGroup] = []
-        for entry in entries {
-            let day = entry.date.map { calendar.startOfDay(for: $0) }
-            if let lastIndex = groups.indices.last, groups[lastIndex].date == day {
-                groups[lastIndex].entries.append(entry)
-            } else {
-                groups.append(DayGroup(date: day, entries: [entry]))
-            }
-        }
-
-        let headingFormatter = DateFormatter()
-        headingFormatter.locale = italianLocale
-        headingFormatter.dateFormat = "EEEE d MMMM"
-
-        return groups.map { group in
-            let heading = group.date.map {
-                headingFormatter.string(from: $0).uppercased(with: italianLocale)
-            } ?? "SENZA DATA"
-            let rows = group.entries.map { entry in
-                "• \(calendarStyleTime(for: entry, calendar: calendar))  \(entry.title)"
-            }.joined(separator: "\n")
-            return "\(heading)\n\(rows)"
-        }.joined(separator: "\n\n")
-    }
-
-    private static func calendarStyleTime(
-        for entry: CalendarEntry,
-        calendar: Calendar
-    ) -> String {
-        guard let date = entry.date else { return "Senza orario" }
-        if entry.isAllDay == true { return "Tutto il giorno" }
-
-        let formatter = DateFormatter()
-        formatter.locale = italianLocale
-        formatter.timeStyle = .short
-        let start = formatter.string(from: date)
-
-        guard let end = entry.endDate, end > date.addingTimeInterval(60) else {
-            return start
-        }
-        if calendar.isDate(date, inSameDayAs: end) {
-            return "\(start)–\(formatter.string(from: end))"
-        }
-
-        let endDateFormatter = DateFormatter()
-        endDateFormatter.locale = italianLocale
-        endDateFormatter.dateFormat = "d MMM"
-        return "\(start) · fino al \(endDateFormatter.string(from: end))"
     }
 
     private static func introductionText(
