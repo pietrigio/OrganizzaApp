@@ -20,7 +20,8 @@ struct AskOrganizzaIntent: AppIntent {
         Summary("Rispondi a \(\.$question)")
     }
 
-    func perform() async throws -> some IntentResult & ProvidesDialog & ShowsSnippetIntent {
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog & ShowsSnippetView {
         let prompt = question.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // Legge esclusivamente lo snapshot locale di Organizza.
@@ -40,7 +41,7 @@ struct AskOrganizzaIntent: AppIntent {
             )
         }
 
-        var matchingIDs: [String] = []
+        var matchingEntries: [CalendarEntry] = []
         var resultHeading = "Risultati"
         var totalCount = 0
 
@@ -50,27 +51,36 @@ struct AskOrganizzaIntent: AppIntent {
             categories: snapshot.1,
             now: Date()
         ) { matches, heading, count in
-            matchingIDs = matches.map { $0.id.uuidString }
+            matchingEntries = matches
             resultHeading = heading
             totalCount = count
         }
 
-        let ids = matchingIDs.joined(separator: ",")
-        let dialogText: String
-        if totalCount > 0 {
-            dialogText = "Ho trovato \(totalCount) impegni. Ecco la tua agenda."
-        } else {
-            dialogText = answer
+        let items = matchingEntries.map { entry -> SiriAgendaSnippetItem in
+            let category = snapshot.1.first(where: { $0.id == entry.categoryID })
+            return SiriAgendaSnippetItem(
+                id: entry.id.uuidString,
+                title: entry.title,
+                date: entry.date,
+                endDate: entry.endDate,
+                isAllDay: entry.isAllDay == true,
+                categoryName: category?.name ?? "Predefinito",
+                categoryHex: category?.hex ?? "8B929B"
+            )
         }
 
+        let agendaView = OrganizzaAgendaSnippetView(
+            heading: resultHeading,
+            totalCount: totalCount,
+            items: items,
+            emptyMessage: answer
+        )
+
+        // La risposta completa rimane disponibile anche quando Siri non
+        // decide di mostrare la vista personalizzata.
         return .result(
-            dialog: IntentDialog(stringLiteral: dialogText),
-            snippetIntent: OrganizzaAgendaSnippetIntent(
-                entryIDs: ids,
-                heading: resultHeading,
-                totalCount: totalCount,
-                emptyMessage: answer
-            )
+            dialog: IntentDialog(stringLiteral: answer),
+            view: agendaView
         )
     }
 }
@@ -89,82 +99,6 @@ struct OrganizzaAppShortcuts: AppShortcutsProvider {
     }
 }
 
-@available(iOS 26.0, *)
-struct OrganizzaAgendaSnippetIntent: SnippetIntent {
-    static var title: LocalizedStringResource = "Agenda di Organizza"
-    static var isDiscoverable: Bool = false
-
-    @Parameter(title: "Identificativi degli impegni")
-    var entryIDs: String
-
-    @Parameter(title: "Titolo")
-    var heading: String
-
-    @Parameter(title: "Numero totale")
-    var totalCount: Int
-
-    @Parameter(title: "Messaggio")
-    var emptyMessage: String
-
-    init() {
-        entryIDs = ""
-        heading = "Risultati"
-        totalCount = 0
-        emptyMessage = "Nessun impegno trovato."
-    }
-
-    init(entryIDs: String, heading: String, totalCount: Int, emptyMessage: String) {
-        self.entryIDs = entryIDs
-        self.heading = heading
-        self.totalCount = totalCount
-        self.emptyMessage = emptyMessage
-    }
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ShowsSnippetView {
-        let snapshot = await MainActor.run { () -> ([CalendarEntry], [AppCategory]) in
-            let defaults = UserDefaults.standard
-            let decoder = JSONDecoder()
-            let entries = defaults.data(forKey: "organizza.entries")
-                .flatMap { try? decoder.decode([CalendarEntry].self, from: $0) }
-                ?? CalendarStore.shared.entries
-            let categories = defaults.data(forKey: "organizza.categories")
-                .flatMap { try? decoder.decode([AppCategory].self, from: $0) }
-                ?? CalendarStore.shared.categories
-            return (entries, categories)
-        }
-
-        let byID = Dictionary(uniqueKeysWithValues: snapshot.0.map { ($0.id.uuidString, $0) })
-        let selectedEntries = entryIDs.split(separator: ",").compactMap { byID[String($0)] }
-        let items = selectedEntries.map { entry -> SiriAgendaSnippetItem in
-            let category = snapshot.1.first(where: { $0.id == entry.categoryID })
-            return SiriAgendaSnippetItem(
-                id: entry.id.uuidString,
-                title: entry.title,
-                date: entry.date,
-                endDate: entry.endDate,
-                isAllDay: entry.isAllDay == true,
-                categoryName: category?.name ?? "Predefinito",
-                categoryHex: category?.hex ?? "8B929B"
-            )
-        }
-
-        // L'insieme viene ricostruito nell'ordine della ricerca, non nell'ordine
-        // casuale del dizionario, così l'agenda resta cronologica.
-        let orderedItems = entryIDs.split(separator: ",").compactMap { id in
-            items.first(where: { $0.id == String(id) })
-        }
-
-        return .result(
-            view: OrganizzaAgendaSnippetView(
-                heading: heading,
-                totalCount: totalCount,
-                items: orderedItems,
-                emptyMessage: emptyMessage
-            )
-        )
-    }
-}
 
 private struct SiriAgendaSnippetItem: Identifiable {
     let id: String
@@ -524,10 +458,14 @@ private enum AgendaSiriAnswer {
             titleQuery: titleQuery
         )
 
-        // La scheda Siri riceve tutti i risultati (fino a 40), non il
-        // riassunto testuale limitato agli 8 elementi pronunciabili.
+        // La vista mostra fino a 40 righe in formato agenda; il dialogo
+        // conserva invece una sintesi leggibile e pronunciabile da Siri.
         onResults?(Array(results.prefix(40)), introduction, totalCount)
-        return introduction
+        let spokenItems = results.prefix(8).map {
+            describe($0, calendar: calendar, now: now)
+        }.joined(separator: " ")
+        let remainder = totalCount > 8 ? " E altri \(totalCount - 8) impegni." : ""
+        return "\(introduction) \(spokenItems)\(remainder)"
     }
 
     private static var helpMessage: String {
