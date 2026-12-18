@@ -86,19 +86,288 @@ struct AskOrganizzaIntent: AppIntent {
 
 struct OrganizzaAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
-        AppShortcut(
-            intent: AskOrganizzaIntent(),
-            phrases: [
-                "In \(.applicationName), \(\.$question)",
-                "Chiedi a \(.applicationName) \(\.$question)",
-                "Con \(.applicationName), \(\.$question)",
-                "Usa \(.applicationName) per \(\.$question)",
-                "Chiedi a \(.applicationName)",
-                "Consulta \(.applicationName)"
-            ],
-            shortTitle: "Chiedi a Organizza",
-            systemImageName: "calendar"
+        [
+            AppShortcut(
+                intent: AskOrganizzaIntent(),
+                phrases: [
+                    "In \(.applicationName), \(\.$question)",
+                    "Chiedi a \(.applicationName) \(\.$question)",
+                    "Con \(.applicationName), \(\.$question)",
+                    "Usa \(.applicationName) per \(\.$question)",
+                    "Chiedi a \(.applicationName)",
+                    "Consulta \(.applicationName)"
+                ],
+                shortTitle: "Chiedi a Organizza",
+                systemImageName: "calendar"
+            ),
+            AppShortcut(
+                intent: FindOrganizzaEventIntent(),
+                phrases: [
+                    "Quando ho \(\.$event) in \(.applicationName)",
+                    "Trova \(\.$event) in \(.applicationName)",
+                    "Quando è \(\.$event) con \(.applicationName)"
+                ],
+                shortTitle: "Trova evento",
+                systemImageName: "calendar"
+            ),
+            AppShortcut(
+                intent: FindOrganizzaCategoryIntent(),
+                phrases: [
+                    "Mostrami gli eventi nel tag \(\.$category) in \(.applicationName)",
+                    "Cosa ho nel tag \(\.$category) con \(.applicationName)",
+                    "Consulta il tag \(\.$category) in \(.applicationName)"
+                ],
+                shortTitle: "Consulta tag",
+                systemImageName: "tag"
+            )
+        ]
+    }
+}
+
+private enum OrganizzaIntentSnapshot {
+    static func load() async -> ([CalendarEntry], [AppCategory]) {
+        await MainActor.run {
+            let defaults = UserDefaults.standard
+            let decoder = JSONDecoder()
+            let entries = defaults.data(forKey: "organizza.entries")
+                .flatMap { try? decoder.decode([CalendarEntry].self, from: $0) }
+            let categories = defaults.data(forKey: "organizza.categories")
+                .flatMap { try? decoder.decode([AppCategory].self, from: $0) }
+            return (
+                entries ?? CalendarStore.shared.entries,
+                categories ?? CalendarStore.shared.categories
+            )
+        }
+    }
+
+    static func normalize(_ value: String) -> String {
+        value.folding(
+            options: [.diacriticInsensitive, .caseInsensitive],
+            locale: Locale(identifier: "it_IT")
         )
+        .lowercased()
+        .unicodeScalars
+        .map { CharacterSet.alphanumerics.contains($0) ? String($0) : " " }
+        .joined()
+        .split(whereSeparator: \.isWhitespace)
+        .joined(separator: " ")
+    }
+
+    static func cleanSearch(_ value: String) -> String {
+        let ignored: Set<String> = [
+            "quando", "ho", "hai", "ce", "e", "in", "nel", "nello", "nella",
+            "nei", "negli", "nelle", "di", "del", "della", "dei", "degli",
+            "le", "gli", "lo", "la", "il", "i", "un", "una", "uno", "che",
+            "cosa", "quali", "quale", "dimmi", "mostra", "mostrami", "trova",
+            "cerca", "cercami", "trovami", "elenca", "elencami", "tutti",
+            "tutte", "eventi", "evento", "impegni", "appuntamenti",
+            "appuntamento", "tag", "categoria", "calendario", "organizza",
+            "per", "con", "mi", "puoi", "dire", "sapere", "vorrei",
+            "data", "giorno", "giorni", "ora", "orario",
+            "chiamato", "chiamata", "detto", "detta", "si", "chiama"
+        ]
+        return normalize(value)
+            .split(separator: " ")
+            .map(String.init)
+            .filter { !ignored.contains($0) }
+            .joined(separator: " ")
+    }
+
+    static func eventEntity(_ entry: CalendarEntry, categories: [AppCategory]) -> OrganizzaEventEntity {
+        let category = categories.first(where: { $0.id == entry.categoryID })?.name ?? "Predefinito"
+        return OrganizzaEventEntity(
+            id: entry.id.uuidString,
+            title: entry.title,
+            date: entry.date,
+            categoryName: category
+        )
+    }
+
+    static func categoryScore(_ name: String, query: String) -> Int {
+        let normalizedName = normalize(name)
+        if normalizedName == query { return 100 }
+        if normalizedName.contains(query) { return 80 }
+        if query.contains(normalizedName), normalizedName.count >= 3 { return 70 }
+        let tokens = query.split(separator: " ").map(String.init)
+        let nameTokens = Set(normalizedName.split(separator: " ").map(String.init))
+        if !tokens.isEmpty && tokens.allSatisfy({ nameTokens.contains($0) }) { return 60 }
+        return 0
+    }
+
+    static func eventScore(_ title: String, query: String) -> Int {
+        let normalizedTitle = normalize(title)
+        if normalizedTitle == query { return 100 }
+        if normalizedTitle.contains(query) { return 80 }
+        if query.contains(normalizedTitle), normalizedTitle.count >= 3 { return 70 }
+        let tokens = query.split(separator: " ").map(String.init)
+        if !tokens.isEmpty && tokens.allSatisfy({ normalizedTitle.contains($0) }) { return 60 }
+        return 0
+    }
+}
+
+struct OrganizzaEventEntity: AppEntity {
+    let id: String
+    let title: String
+    let date: Date?
+    let categoryName: String
+
+    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Evento di Organizza")
+    static var defaultQuery = OrganizzaEventEntityQuery()
+
+    var displayRepresentation: DisplayRepresentation {
+        let subtitle: String
+        if let date {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "it_IT")
+            formatter.dateFormat = "EEE d MMM, HH:mm"
+            subtitle = "\(categoryName) · \(formatter.string(from: date))"
+        } else {
+            subtitle = categoryName
+        }
+        return DisplayRepresentation(title: "\(title)", subtitle: "\(subtitle)")
+    }
+}
+
+struct OrganizzaEventEntityQuery: EntityStringQuery {
+    func entities(for identifiers: [String]) async throws -> [OrganizzaEventEntity] {
+        let snapshot = await OrganizzaIntentSnapshot.load()
+        let requested = Set(identifiers)
+        return snapshot.0
+            .filter { requested.contains($0.id.uuidString) }
+            .map { OrganizzaIntentSnapshot.eventEntity($0, categories: snapshot.1) }
+    }
+
+    func entities(matching string: String) async throws -> [OrganizzaEventEntity] {
+        let query = OrganizzaIntentSnapshot.cleanSearch(string)
+        guard !query.isEmpty else { return [] }
+        let snapshot = await OrganizzaIntentSnapshot.load()
+        let matches = snapshot.0
+            .filter { $0.needsReview != true && !$0.completed }
+            .compactMap { entry -> (CalendarEntry, Int)? in
+                let score = OrganizzaIntentSnapshot.eventScore(entry.title, query: query)
+                return score > 0 ? (entry, score) : nil
+            }
+            .sorted { left, right in
+                if left.1 != right.1 { return left.1 > right.1 }
+                return (left.0.date ?? .distantFuture) < (right.0.date ?? .distantFuture)
+            }
+        return matches.prefix(12).map {
+            OrganizzaIntentSnapshot.eventEntity($0.0, categories: snapshot.1)
+        }
+    }
+
+    func suggestedEntities() async throws -> [OrganizzaEventEntity] {
+        let snapshot = await OrganizzaIntentSnapshot.load()
+        let now = Date()
+        let candidates = snapshot.0
+            .filter { $0.needsReview != true && !$0.completed }
+            .sorted { left, right in
+                let leftUpcoming = (left.endDate ?? left.date ?? .distantPast) >= now
+                let rightUpcoming = (right.endDate ?? right.date ?? .distantPast) >= now
+                if leftUpcoming != rightUpcoming { return leftUpcoming }
+                return (left.date ?? .distantFuture) < (right.date ?? .distantFuture)
+            }
+        return candidates.prefix(20).map {
+            OrganizzaIntentSnapshot.eventEntity($0, categories: snapshot.1)
+        }
+    }
+}
+
+struct OrganizzaCategoryEntity: AppEntity {
+    let id: String
+    let name: String
+
+    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Tag di Organizza")
+    static var defaultQuery = OrganizzaCategoryEntityQuery()
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(name)")
+    }
+}
+
+struct OrganizzaCategoryEntityQuery: EntityStringQuery {
+    func entities(for identifiers: [String]) async throws -> [OrganizzaCategoryEntity] {
+        let snapshot = await OrganizzaIntentSnapshot.load()
+        let requested = Set(identifiers)
+        return snapshot.1
+            .filter { requested.contains($0.id.uuidString) }
+            .map { OrganizzaCategoryEntity(id: $0.id.uuidString, name: $0.name) }
+    }
+
+    func entities(matching string: String) async throws -> [OrganizzaCategoryEntity] {
+        let query = OrganizzaIntentSnapshot.cleanSearch(string)
+        guard !query.isEmpty else { return [] }
+        let snapshot = await OrganizzaIntentSnapshot.load()
+        return snapshot.1
+            .filter { OrganizzaIntentSnapshot.categoryScore($0.name, query: query) > 0 }
+            .sorted {
+                OrganizzaIntentSnapshot.categoryScore($0.name, query: query)
+                    > OrganizzaIntentSnapshot.categoryScore($1.name, query: query)
+            }
+            .map { OrganizzaCategoryEntity(id: $0.id.uuidString, name: $0.name) }
+    }
+
+    func suggestedEntities() async throws -> [OrganizzaCategoryEntity] {
+        let snapshot = await OrganizzaIntentSnapshot.load()
+        return snapshot.1.map {
+            OrganizzaCategoryEntity(id: $0.id.uuidString, name: $0.name)
+        }
+    }
+}
+
+struct FindOrganizzaEventIntent: AppIntent {
+    static var title: LocalizedStringResource = "Trova un evento in Organizza"
+    static var openAppWhenRun = true
+
+    @Parameter(
+        title: "Evento",
+        description: "Seleziona un evento salvato nel calendario di Organizza.",
+        requestValueDialog: "Quale evento vuoi cercare?"
+    )
+    var event: OrganizzaEventEntity
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Quando ho \(\.$event)?")
+    }
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let snapshot = await OrganizzaIntentSnapshot.load()
+        guard let entry = snapshot.0.first(where: { $0.id.uuidString == event.id }) else {
+            return .result(dialog: IntentDialog("Organizza non trova più l'evento \(event.title)."))
+        }
+        let categoryName = snapshot.1.first(where: { $0.id == entry.categoryID })?.name ?? "Predefinito"
+        let details = AgendaSiriAnswer.eventDetail(for: entry, categoryName: categoryName)
+        return .result(dialog: IntentDialog("Organizza dice:\n\(details)"))
+    }
+}
+
+struct FindOrganizzaCategoryIntent: AppIntent {
+    static var title: LocalizedStringResource = "Consulta un tag di Organizza"
+    static var openAppWhenRun = true
+
+    @Parameter(
+        title: "Tag",
+        description: "Seleziona un tag creato in Organizza.",
+        requestValueDialog: "Quale tag vuoi consultare?"
+    )
+    var category: OrganizzaCategoryEntity
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Mostra gli eventi nel tag \(.$category)")
+    }
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let snapshot = await OrganizzaIntentSnapshot.load()
+        guard let selected = snapshot.1.first(where: { $0.id.uuidString == category.id }) else {
+            return .result(dialog: IntentDialog("Questo tag non esiste più in Organizza."))
+        }
+        let answer = AgendaSiriAnswer.make(
+            question: "tutti gli eventi nel tag \(selected.name)",
+            entries: snapshot.0,
+            categories: snapshot.1,
+            now: Date()
+        )
+        return .result(dialog: IntentDialog("Organizza dice:\n\(answer)"))
     }
 }
 
@@ -213,22 +482,18 @@ private enum AgendaSiriAnswer {
         let totalCount = results.count
         let limit = (!titleQuery.isEmpty && dateRange == nil) ? 3 : 8
         let visibleResults = Array(results.prefix(limit))
-        let eventDescriptions = visibleResults.map {
-            describe($0, calendar: calendar, now: now)
-        }
-
         let introduction = introductionText(
             count: totalCount,
             range: dateRange,
             category: category,
             titleQuery: titleQuery
         )
-        let list = eventDescriptions.joined(separator: " ")
+        let list = calendarStyleList(visibleResults, calendar: calendar)
         let remainder = totalCount > visibleResults.count
-            ? " E altri \(totalCount - visibleResults.count) impegni."
+            ? "\n\nE altri \(totalCount - visibleResults.count) impegni."
             : ""
 
-        return "\(introduction) \(list)\(remainder)"
+        return "\(introduction)\n\n\(list)\(remainder)"
     }
 
     private static var helpMessage: String {
@@ -469,7 +734,7 @@ private enum AgendaSiriAnswer {
 
         let ignoredWords: Set<String> = [
             "dimmi", "mostra", "mostrami", "elenca", "quali", "quale",
-            "sono", "miei", "mie", "mio", "mia", "gli", "eventi",
+            "sono", "miei", "mie", "mio", "mia", "gli", "eventi", "evento",
             "impegni", "appuntamenti", "appuntamento", "ho", "quando",
             "e", "ce", "che", "hai", "ci", "il", "lo", "la", "l",
             "un", "uno", "una", "di", "del", "della", "dei", "degli",
@@ -505,6 +770,96 @@ private enum AgendaSiriAnswer {
         if normalizedTitle.contains(query) { return true }
         let tokens = query.split(separator: " ").map(String.init)
         return !tokens.isEmpty && tokens.allSatisfy { normalizedTitle.contains($0) }
+    }
+
+    static func eventDetail(for entry: CalendarEntry, categoryName: String) -> String {
+        guard let date = entry.date else {
+            return "\(entry.title)\nSenza data\nTag: \(categoryName)"
+        }
+
+        let calendar = Calendar.current
+        let dateFormatter = DateFormatter()
+        dateFormatter.locale = italianLocale
+        dateFormatter.dateFormat = "EEEE d MMMM"
+        let dateText = dateFormatter.string(from: date).capitalized
+
+        let timing: String
+        if entry.isAllDay == true {
+            timing = "Tutto il giorno"
+        } else {
+            let timeFormatter = DateFormatter()
+            timeFormatter.locale = italianLocale
+            timeFormatter.timeStyle = .short
+            let start = timeFormatter.string(from: date)
+            if let end = entry.endDate,
+               end > date.addingTimeInterval(60),
+               calendar.isDate(date, inSameDayAs: end) {
+                timing = "\(start)–\(timeFormatter.string(from: end))"
+            } else {
+                timing = start
+            }
+        }
+
+        return "\(entry.title)\n\(dateText) · \(timing)\nTag: \(categoryName)"
+    }
+
+    private struct DayGroup {
+        let date: Date?
+        var entries: [CalendarEntry]
+    }
+
+    private static func calendarStyleList(
+        _ entries: [CalendarEntry],
+        calendar: Calendar
+    ) -> String {
+        var groups: [DayGroup] = []
+        for entry in entries {
+            let day = entry.date.map { calendar.startOfDay(for: $0) }
+            if let lastIndex = groups.indices.last, groups[lastIndex].date == day {
+                groups[lastIndex].entries.append(entry)
+            } else {
+                groups.append(DayGroup(date: day, entries: [entry]))
+            }
+        }
+
+        let headingFormatter = DateFormatter()
+        headingFormatter.locale = italianLocale
+        headingFormatter.dateFormat = "EEEE d MMMM"
+
+        return groups.map { group in
+            let heading = group.date.map {
+                headingFormatter.string(from: $0).uppercased(with: italianLocale)
+            } ?? "SENZA DATA"
+            let rows = group.entries.map { entry in
+                "• \(calendarStyleTime(for: entry, calendar: calendar))  \(entry.title)"
+            }.joined(separator: "\n")
+            return "\(heading)\n\(rows)"
+        }.joined(separator: "\n\n")
+    }
+
+    private static func calendarStyleTime(
+        for entry: CalendarEntry,
+        calendar: Calendar
+    ) -> String {
+        guard let date = entry.date else { return "Senza orario" }
+        if entry.isAllDay == true { return "Tutto il giorno" }
+
+        let formatter = DateFormatter()
+        formatter.locale = italianLocale
+        formatter.timeStyle = .short
+        let start = formatter.string(from: date)
+
+        guard let end = entry.endDate, end > date.addingTimeInterval(60) else {
+            return start
+        }
+        if calendar.isDate(date, inSameDayAs: end) {
+            return "\(start)–\(formatter.string(from: end))"
+        }
+
+        let endDateFormatter = DateFormatter()
+        endDateFormatter.locale = italianLocale
+        endDateFormatter.dateFormat = "d MMM"
+        return "\(start) · fino al \(endDateFormatter.string(from: end))"
     }
 
     private static func introductionText(
