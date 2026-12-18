@@ -86,8 +86,7 @@ struct AskOrganizzaIntent: AppIntent {
 
 struct OrganizzaAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
-        [
-            AppShortcut(
+        AppShortcut(
                 intent: AskOrganizzaIntent(),
                 phrases: [
                     "In \(.applicationName), \(\.$question)",
@@ -99,8 +98,8 @@ struct OrganizzaAppShortcuts: AppShortcutsProvider {
                 ],
                 shortTitle: "Chiedi a Organizza",
                 systemImageName: "calendar"
-            ),
-            AppShortcut(
+        )
+        AppShortcut(
                 intent: FindOrganizzaEventIntent(),
                 phrases: [
                     "Quando ho \(\.$event) in \(.applicationName)",
@@ -109,8 +108,8 @@ struct OrganizzaAppShortcuts: AppShortcutsProvider {
                 ],
                 shortTitle: "Trova evento",
                 systemImageName: "calendar"
-            ),
-            AppShortcut(
+        )
+        AppShortcut(
                 intent: FindOrganizzaCategoryIntent(),
                 phrases: [
                     "Mostrami gli eventi nel tag \(\.$category) in \(.applicationName)",
@@ -119,8 +118,7 @@ struct OrganizzaAppShortcuts: AppShortcutsProvider {
                 ],
                 shortTitle: "Consulta tag",
                 systemImageName: "tag"
-            )
-        ]
+        )
     }
 }
 
@@ -351,10 +349,6 @@ struct FindOrganizzaCategoryIntent: AppIntent {
         requestValueDialog: "Quale tag vuoi consultare?"
     )
     var category: OrganizzaCategoryEntity
-
-    static var parameterSummary: some ParameterSummary {
-        Summary("Mostra gli eventi nel tag \(.$category)")
-    }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let snapshot = await OrganizzaIntentSnapshot.load()
