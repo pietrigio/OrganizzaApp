@@ -521,8 +521,10 @@ private enum AgendaSiriAnswer {
             "quanti giorni mancano al ",
             "quanti giorni mancano a ",
             "quante settimane mancano a ",
+            "quanto manca fino al ",
             "quanto manca fino a ",
             "quanto manca per ",
+            "quanto manca al ",
             "quanto manca a "
         ]
         for prefix in prefixes where question.hasPrefix(prefix) {

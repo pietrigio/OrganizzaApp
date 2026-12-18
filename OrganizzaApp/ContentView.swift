@@ -97,6 +97,18 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
                 if migrated.reminderDate == nil && migrated.reminderHours == 168 {
                     migrated.reminderHours = 24
                 }
+                // Imported items had a legacy 24-hour default, not an explicit user choice.
+                if migrated.sourceKind == "reminder",
+                   migrated.reminderDate == nil,
+                   migrated.reminderHours == 24 {
+                    migrated.reminderHours = 0
+                }
+                if migrated.sourceKind == "event",
+                   !migrated.reminderEnabled,
+                   migrated.reminderDate == nil,
+                   migrated.reminderHours == 24 {
+                    migrated.reminderHours = 0
+                }
                 return migrated
             }
         } else {
@@ -1203,7 +1215,7 @@ struct ContentView: View {
                     endDate: event.endDate,
                     notes: event.notes ?? "",
                     reminderEnabled: false,
-                    reminderHours: 24,
+                    reminderHours: 0,
                     isAllDay: event.isAllDay,
                     completed: false,
                     sourceIdentifier: identifier,
@@ -1278,7 +1290,7 @@ struct ContentView: View {
                     endDate: dueDate,
                     notes: reminder.notes ?? "",
                     reminderEnabled: dueDate != nil,
-                    reminderHours: 24,
+                    reminderHours: 0,
                     completed: reminder.isCompleted,
                     sourceIdentifier: localIdentifier,
                     sourceKind: "reminder",
@@ -2642,7 +2654,7 @@ struct EntryEditor: View {
                 if hours == -1 { normalizeCustomReminderDate() }
             }
             .onChange(of: hours) { _, newValue in
-                if newValue == 0 { normalizeCustomReminderDate() }
+                if newValue == -1 { normalizeCustomReminderDate() }
             }
             .onChange(of: hasDate) { _, newValue in
                 if !newValue {
