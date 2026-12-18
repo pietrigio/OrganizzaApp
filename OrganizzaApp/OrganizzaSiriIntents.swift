@@ -26,20 +26,17 @@ struct AskOrganizzaIntent: AppIntent {
 
         // Legge esclusivamente lo snapshot locale di Organizza.
         // Non interroga EventKit, Apple Calendar o Apple Reminders.
-        let snapshot = await MainActor.run { () -> ([CalendarEntry], [AppCategory]) in
-            let defaults = UserDefaults.standard
-            let decoder = JSONDecoder()
+        let defaults = UserDefaults.standard
+        let decoder = JSONDecoder()
 
-            let savedEntries = defaults.data(forKey: "organizza.entries")
-                .flatMap { try? decoder.decode([CalendarEntry].self, from: $0) }
-            let savedCategories = defaults.data(forKey: "organizza.categories")
-                .flatMap { try? decoder.decode([AppCategory].self, from: $0) }
-
-            return (
-                savedEntries ?? CalendarStore.shared.entries,
-                savedCategories ?? CalendarStore.shared.categories
-            )
-        }
+        let savedEntries = defaults.data(forKey: "organizza.entries")
+            .flatMap { try? decoder.decode([CalendarEntry].self, from: $0) }
+        let savedCategories = defaults.data(forKey: "organizza.categories")
+            .flatMap { try? decoder.decode([AppCategory].self, from: $0) }
+        let snapshot = (
+            savedEntries ?? CalendarStore.shared.entries,
+            savedCategories ?? CalendarStore.shared.categories
+        )
 
         var matchingEntries: [CalendarEntry] = []
         var resultHeading = "Risultati"
