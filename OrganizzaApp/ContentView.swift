@@ -2611,12 +2611,19 @@ struct EntryEditor: View {
                 Section("Notifiche") {
                     Toggle("Attiva notifica", isOn: $notify)
                     if notify {
-                        Picker("Quando avvisarmi", selection: $hours) {
-                            Text("Al momento dell'evento").tag(0)
-                            Text("1 ora prima").tag(1)
-                            Text("24 ore prima").tag(24)
-                            Text("Data e ora personalizzate").tag(-1)
-                                .disabled(customReminderRange == nil)
+                        HStack(spacing: 12) {
+                            Text("Avviso")
+                            Spacer(minLength: 8)
+                            Picker("Avviso", selection: $hours) {
+                                Text("Al momento dell'evento").tag(0)
+                                Text("1 ora prima").tag(1)
+                                Text("24 ore prima").tag(24)
+                                Text("Data e ora personalizzate").tag(-1)
+                                    .disabled(customReminderRange == nil)
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .fixedSize()
                         }
                         if hours == -1 {
                             if let range = customReminderRange {

@@ -120,9 +120,13 @@ private struct OrganizzaAgendaSnippetView: View {
         let items: [SiriAgendaSnippetItem]
     }
 
+    private var visibleItems: [SiriAgendaSnippetItem] {
+        Array(items.prefix(6))
+    }
+
     private var dayGroups: [DayGroup] {
         var groups: [DayGroup] = []
-        for item in items {
+        for item in visibleItems {
             let day = item.date.map { Calendar.current.startOfDay(for: $0) }
             let key = day.map { String(Int($0.timeIntervalSince1970)) } ?? "undated"
             if let last = groups.indices.last, groups[last].id == key {
@@ -155,35 +159,29 @@ private struct OrganizzaAgendaSnippetView: View {
                 }
                 .padding(.vertical, 8)
             } else {
-                ScrollView(.vertical) {
-                    VStack(alignment: .leading, spacing: 13) {
-                        ForEach(dayGroups) { group in
-                            daySection(group)
-                        }
+                VStack(alignment: .leading, spacing: 13) {
+                    ForEach(dayGroups) { group in
+                        daySection(group)
                     }
                 }
-                .frame(maxHeight: 420)
 
-                if totalCount > items.count {
-                    Text("Mostrati \(items.count) di \(totalCount) impegni")
+                if totalCount > visibleItems.count {
+                    Text("Mostrati \(visibleItems.count) di \(totalCount) impegni")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
         }
-        .padding(15)
+        .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
     }
 
     private var header: some View {
         HStack(spacing: 11) {
             Image(systemName: "calendar")
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(Color(hex: "D7B66E"))
-                .frame(width: 38, height: 38)
-                .background(Color(hex: "D7B66E").opacity(0.16), in: RoundedRectangle(cornerRadius: 11))
+                .foregroundStyle(.tint)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("Organizza")
@@ -199,9 +197,7 @@ private struct OrganizzaAgendaSnippetView: View {
             if totalCount > 0 {
                 Text("\(totalCount)")
                     .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color(hex: "D7B66E").opacity(0.18), in: Capsule())
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -284,10 +280,8 @@ private struct OrganizzaAgendaSnippetView: View {
 
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 8)
+        .padding(.vertical, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 11))
     }
 
     private func timeLabel(for item: SiriAgendaSnippetItem) -> String {
