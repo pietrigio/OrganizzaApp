@@ -4,7 +4,7 @@ import SwiftUI
 
 @available(iOS 26.0, *)
 struct AskOrganizzaIntent: AppIntent {
-    static var title: LocalizedStringResource = "Consulta Organizza"
+    static var title: LocalizedStringResource = "Chiedi a Organizza"
     static var description = IntentDescription(
         "Consulta gli impegni di Organizza per data, titolo, categoria e ricorrenze."
     )
@@ -21,7 +21,7 @@ struct AskOrganizzaIntent: AppIntent {
     }
 
     @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog & ShowsSnippetIntent {
+    func perform() async throws -> some IntentResult & ProvidesDialog & ShowsSnippetView {
         let prompt = question.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // Legge esclusivamente lo snapshot locale di Organizza.
@@ -53,94 +53,7 @@ struct AskOrganizzaIntent: AppIntent {
             totalCount = count
         }
 
-        let entryIDs = matchingEntries.map { $0.id.uuidString }.joined(separator: ",")
-
-        // La scheda è uno SnippetIntent autonomo: iOS ne gestisce il ciclo
-        // di vita e la mantiene visibile finché l'utente non la chiude.
-        // Il dialogo dinamico usa l'inizializzatore stringLiteral, compatibile
-        // con una risposta calcolata in fase di esecuzione.
-        return .result(
-            dialog: IntentDialog(stringLiteral: answer),
-            snippetIntent: OrganizzaAgendaSnippetIntent(
-                entryIDs: entryIDs,
-                heading: resultHeading,
-                totalCount: totalCount,
-                emptyMessage: answer
-            )
-        )
-    }
-}
-
-@available(iOS 26.0, *)
-struct OrganizzaAppShortcuts: AppShortcutsProvider {
-    static var appShortcuts: [AppShortcut] {
-        AppShortcut(
-            intent: AskOrganizzaIntent(),
-            phrases: [
-                "Consulta il calendario con \(.applicationName)",
-                "Mostrami i miei impegni in \(.applicationName)"
-            ],
-            shortTitle: "Consulta Organizza",
-            systemImageName: "calendar"
-        )
-    }
-}
-
-
-@available(iOS 26.0, *)
-struct OrganizzaAgendaSnippetIntent: SnippetIntent {
-    static var title: LocalizedStringResource = "Agenda di Organizza"
-    static var isDiscoverable: Bool = false
-
-    @Parameter(title: "Identificativi degli impegni")
-    var entryIDs: String
-
-    @Parameter(title: "Titolo")
-    var heading: String
-
-    @Parameter(title: "Numero totale")
-    var totalCount: Int
-
-    @Parameter(title: "Messaggio")
-    var emptyMessage: String
-
-    init() {
-        entryIDs = ""
-        heading = "Risultati"
-        totalCount = 0
-        emptyMessage = "Nessun impegno trovato."
-    }
-
-    init(entryIDs: String, heading: String, totalCount: Int, emptyMessage: String) {
-        self.entryIDs = entryIDs
-        self.heading = heading
-        self.totalCount = totalCount
-        self.emptyMessage = emptyMessage
-    }
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ShowsSnippetView {
-        // Lo snippet può essere rigenerato da iOS durante la sua permanenza
-        // sullo schermo: rilegge lo snapshot locale senza modificare i dati.
-        let defaults = UserDefaults.standard
-        let decoder = JSONDecoder()
-        let savedEntries = defaults.data(forKey: "organizza.entries")
-            .flatMap { try? decoder.decode([CalendarEntry].self, from: $0) }
-        let savedCategories = defaults.data(forKey: "organizza.categories")
-            .flatMap { try? decoder.decode([AppCategory].self, from: $0) }
-        let snapshot = (
-            savedEntries ?? CalendarStore.shared.entries,
-            savedCategories ?? CalendarStore.shared.categories
-        )
-
-        let entriesByID = Dictionary(
-            uniqueKeysWithValues: snapshot.0.map { ($0.id.uuidString, $0) }
-        )
-        let orderedEntries = entryIDs
-            .split(separator: ",")
-            .compactMap { entriesByID[String($0)] }
-
-        let items = orderedEntries.map { entry -> SiriAgendaSnippetItem in
+        let items = matchingEntries.map { entry -> SiriAgendaSnippetItem in
             let category = snapshot.1.first(where: { $0.id == entry.categoryID })
             return SiriAgendaSnippetItem(
                 id: entry.id.uuidString,
@@ -153,16 +66,34 @@ struct OrganizzaAgendaSnippetIntent: SnippetIntent {
             )
         }
 
+        let agendaView = OrganizzaAgendaSnippetView(
+            heading: resultHeading,
+            totalCount: totalCount,
+            items: items,
+            emptyMessage: answer
+        )
+
         return .result(
-            view: OrganizzaAgendaSnippetView(
-                heading: heading,
-                totalCount: totalCount,
-                items: items,
-                emptyMessage: emptyMessage
-            )
+            dialog: IntentDialog(stringLiteral: answer),
+            view: agendaView
         )
     }
 }
+
+@available(iOS 26.0, *)
+struct OrganizzaAppShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: AskOrganizzaIntent(),
+            phrases: [
+                "Chiedi a \(.applicationName)"
+            ],
+            shortTitle: "Chiedi a Organizza",
+            systemImageName: "calendar"
+        )
+    }
+}
+
 
 private struct SiriAgendaSnippetItem: Identifiable {
     let id: String
