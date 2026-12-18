@@ -196,11 +196,13 @@ private struct OrganizzaAgendaSnippetView: View {
 
             Spacer(minLength: 4)
 
-            Text("\(totalCount)")
-                .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color(hex: "D7B66E").opacity(0.18), in: Capsule())
+            if totalCount > 0 {
+                Text("\(totalCount)")
+                    .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color(hex: "D7B66E").opacity(0.18), in: Capsule())
+            }
         }
     }
 
@@ -353,6 +355,40 @@ private enum AgendaSiriAnswer {
         calendar.timeZone = .current
         calendar.firstWeekday = 2
 
+        if let countdownTarget = countdownTarget(in: normalizedQuestion) {
+            let today = calendar.startOfDay(for: now)
+            let nextMatch = entries
+                .filter { $0.needsReview != true && !$0.completed }
+                .compactMap { entry -> (CalendarEntry, Date)? in
+                    guard let eventDate = entry.date,
+                          calendar.startOfDay(for: eventDate) >= today,
+                          entryMatches(entry, query: countdownTarget) else {
+                        return nil
+                    }
+                    return (entry, calendar.startOfDay(for: eventDate))
+                }
+                .sorted { $0.1 < $1.1 }
+                .first
+
+            if let (event, eventDay) = nextMatch {
+                let days = max(0, calendar.dateComponents([.day], from: today, to: eventDay).day ?? 0)
+                let message: String
+                if days == 0 {
+                    message = "\(event.title) è oggi."
+                } else if days == 1 {
+                    message = "Manca 1 giorno a \(event.title)."
+                } else {
+                    message = "Mancano \(days) giorni a \(event.title)."
+                }
+                onResults?([], "Countdown a \(event.title)", 0)
+                return message
+            }
+
+            let message = "Non trovo una prossima data per \(countdownTarget)."
+            onResults?([], "Countdown", 0)
+            return message
+        }
+
         var dateRange = detectDateRange(in: normalizedQuestion, now: now, calendar: calendar)
         let category = detectCategory(in: normalizedQuestion, categories: categories)
         let asksForReminders = containsPhrase("promemoria", in: normalizedQuestion)
@@ -423,7 +459,18 @@ private enum AgendaSiriAnswer {
                 return ($0.endDate ?? date) >= now || date >= now
             }
             if !future.isEmpty {
-                results = future
+                // For title-only questions, show only the next occurrence of each annual series.
+                var shownAnnualSeries = Set<String>()
+                results = future.filter { entry in
+                    guard entry.recurrenceFrequency == "Annuale" else { return true }
+                    let seriesKey: String
+                    if let seriesID = entry.recurrenceSeriesID ?? entry.recurrenceGroupID {
+                        seriesKey = "series:\(seriesID.uuidString)"
+                    } else {
+                        seriesKey = "annual:\(normalize(entry.title)):\(entry.categoryID.uuidString)"
+                    }
+                    return shownAnnualSeries.insert(seriesKey).inserted
+                }
             } else {
                 results = Array(results.suffix(3))
             }
@@ -467,6 +514,23 @@ private enum AgendaSiriAnswer {
 
     private static var helpMessage: String {
         "Puoi chiedermi qualsiasi cosa sul calendario: un evento per nome, gli impegni di un giorno o di un periodo, tutti gli eventi di un tag, i promemoria importati oppure combinazioni come gli impegni di Università domani."
+    }
+
+    private static func countdownTarget(in question: String) -> String? {
+        let prefixes = [
+            "quanti giorni mancano al ",
+            "quanti giorni mancano a ",
+            "quante settimane mancano a ",
+            "quanto manca fino a ",
+            "quanto manca per ",
+            "quanto manca a "
+        ]
+        for prefix in prefixes where question.hasPrefix(prefix) {
+            let target = String(question.dropFirst(prefix.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !target.isEmpty { return target }
+        }
+        return nil
     }
 
     private static func normalize(_ value: String) -> String {

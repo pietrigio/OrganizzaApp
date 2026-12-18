@@ -42,7 +42,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
     var endDate: Date?
     var notes = ""
     var reminderEnabled = false
-    var reminderHours = 24
+    var reminderHours = 0
     var reminderDate: Date? = nil
     var isAllDay: Bool? = nil
     var completed = false
@@ -92,6 +92,10 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
                 }
                 if migrated.recurrenceOriginSeriesIdentifier == nil {
                     migrated.recurrenceOriginSeriesIdentifier = migrated.sourceSeriesIdentifier
+                }
+                // The one-week option was removed; migrate saved entries to the closest supported advance.
+                if migrated.reminderDate == nil && migrated.reminderHours == 168 {
+                    migrated.reminderHours = 24
                 }
                 return migrated
             }
@@ -358,7 +362,7 @@ struct CalendarEntry: Identifiable, Codable, Hashable {
             guard let eventDate = entry.date else { continue }
             let fireDate = entry.reminderDate
                 ?? eventDate.addingTimeInterval(-Double(entry.reminderHours * 3600))
-            guard fireDate > now, fireDate < eventDate else { continue }
+            guard fireDate > now else { continue }
 
             let content = notificationContent(for: entry)
             let components = Calendar.current.dateComponents(
@@ -2371,7 +2375,7 @@ struct EntryEditor: View {
     @State private var endDate = Date().addingTimeInterval(3600)
     @State private var notes = ""
     @State private var notify = true
-    @State private var hours = 24
+    @State private var hours = 0
     @State private var customReminderDate = Date().addingTimeInterval(3600)
     @State private var isAllDay = false
     @State private var recurrence = "Mai"
@@ -2434,7 +2438,7 @@ struct EntryEditor: View {
         if !recurrenceEndManuallyChanged {
             recurrenceEnd = applyingCalendarDelta(recurrenceEnd, from: oldDate, to: date)
         }
-        if hours == 0 { normalizeCustomReminderDate() }
+        if hours == -1 { normalizeCustomReminderDate() }
     }
 
     private func setAllDayDate(_ selectedDate: Date) {
@@ -2447,7 +2451,7 @@ struct EntryEditor: View {
         }
         date = newStart
         endDate = allDayEndDate(from: newStart, durationDays: durationDays)
-        if hours == 0 { normalizeCustomReminderDate() }
+        if hours == -1 { normalizeCustomReminderDate() }
     }
 
     private var customReminderRange: ClosedRange<Date>? {
@@ -2460,7 +2464,7 @@ struct EntryEditor: View {
 
     private func normalizeCustomReminderDate() {
         guard let range = customReminderRange else {
-            if hours == 0 { hours = 24 }
+            if hours == -1 { hours = 0 }
             return
         }
         customReminderDate = min(max(customReminderDate, range.lowerBound), range.upperBound)
@@ -2593,16 +2597,16 @@ struct EntryEditor: View {
                 }
 
                 Section("Notifiche") {
-                    Toggle("Avvisami in anticipo", isOn: $notify)
+                    Toggle("Attiva notifica", isOn: $notify)
                     if notify {
-                        Picker("Anticipo", selection: $hours) {
-                            Text("1 ora").tag(1)
-                            Text("24 ore").tag(24)
-                            Text("1 settimana").tag(168)
-                            Text("Data e ora personalizzate").tag(0)
+                        Picker("Quando avvisarmi", selection: $hours) {
+                            Text("Al momento dell'evento").tag(0)
+                            Text("1 ora prima").tag(1)
+                            Text("24 ore prima").tag(24)
+                            Text("Data e ora personalizzate").tag(-1)
                                 .disabled(customReminderRange == nil)
                         }
-                        if hours == 0 {
+                        if hours == -1 {
                             if let range = customReminderRange {
                                 DatePicker(
                                     "Avvisami il",
@@ -2635,7 +2639,7 @@ struct EntryEditor: View {
             }
             .onAppear { load() }
             .onChange(of: date) { _, _ in
-                if hours == 0 { normalizeCustomReminderDate() }
+                if hours == -1 { normalizeCustomReminderDate() }
             }
             .onChange(of: hours) { _, newValue in
                 if newValue == 0 { normalizeCustomReminderDate() }
@@ -2643,7 +2647,7 @@ struct EntryEditor: View {
             .onChange(of: hasDate) { _, newValue in
                 if !newValue {
                     isAllDay = false
-                    if hours == 0 { hours = 24 }
+                    if hours == -1 { hours = 0 }
                 }
             }
             .onChange(of: categoryID) { _, _ in
@@ -2676,7 +2680,7 @@ struct EntryEditor: View {
             notes = anchor.notes
             notify = anchor.reminderEnabled
             if let savedReminderDate = anchor.reminderDate {
-                hours = 0
+                hours = -1
                 customReminderDate = savedReminderDate
             } else {
                 hours = anchor.reminderHours
@@ -2701,7 +2705,7 @@ struct EntryEditor: View {
             customReminderDate = Date().addingTimeInterval(3600)
         }
         recurrenceEndManuallyChanged = false
-        if hours == 0 { normalizeCustomReminderDate() }
+        if hours == -1 { normalizeCustomReminderDate() }
     }
 
     private func detachFromApple(_ item: CalendarEntry) -> CalendarEntry {
@@ -2746,8 +2750,8 @@ struct EntryEditor: View {
             updated.isAllDay = hasDate && isAllDay
             updated.notes = notes
             updated.reminderEnabled = notify
-            updated.reminderHours = hours
-            updated.reminderDate = notify && hours == 0 ? customReminderDate : nil
+            updated.reminderHours = (hours == -1 ? 0 : hours)
+            updated.reminderDate = notify && hours == -1 ? customReminderDate : nil
             updated.needsReview = false
             replacements[index] = updated
         }
@@ -2855,8 +2859,8 @@ struct EntryEditor: View {
             occurrence.isAllDay = isAllDay
             occurrence.notes = notes
             occurrence.reminderEnabled = notify
-            occurrence.reminderHours = hours
-            occurrence.reminderDate = notify && hours == 0
+            occurrence.reminderHours = (hours == -1 ? 0 : hours)
+            occurrence.reminderDate = notify && hours == -1
                 ? occurrenceStart.addingTimeInterval(customReminderDate.timeIntervalSince(date))
                 : nil
             occurrence.recurrenceGroupID = targetGroupForOccurrences
@@ -2943,7 +2947,7 @@ struct EntryEditor: View {
               !selectedCategory.isSystemManaged || entry?.categoryID == categoryID else {
             return
         }
-        if notify && hours == 0 {
+        if notify && hours == -1 {
             normalizeCustomReminderDate()
         }
         if let entry, entry.recurrenceGroupID != nil {
@@ -2985,8 +2989,8 @@ struct EntryEditor: View {
             endDate: savedEndDate,
             notes: notes,
             reminderEnabled: notify,
-            reminderHours: hours,
-            reminderDate: notify && hours == 0 ? customReminderDate : nil,
+            reminderHours: (hours == -1 ? 0 : hours),
+            reminderDate: notify && hours == -1 ? customReminderDate : nil,
             isAllDay: hasDate && isAllDay,
             completed: entry?.completed ?? false,
             sourceIdentifier: importedAppleEvent ? nil : entry?.sourceIdentifier,
@@ -3104,12 +3108,12 @@ struct EntryDetail: View {
                             systemImage: "bell"
                         )
                     } else {
-                        let advance = entry.reminderHours == 1
-                            ? "1 ora"
-                            : entry.reminderHours == 168
-                                ? "1 settimana"
-                                : "\(entry.reminderHours) ore"
-                        Label("Notifica \(advance) prima", systemImage: "bell")
+                        let advance = entry.reminderHours == 0
+                            ? "al momento dell'evento"
+                            : entry.reminderHours == 1
+                                ? "1 ora prima"
+                                : "24 ore prima"
+                        Label("Notifica \(advance)", systemImage: "bell")
                     }
                 }
                 Spacer()
