@@ -517,8 +517,6 @@ private enum AgendaSiriAnswer {
         }
 
         let totalCount = results.count
-        let limit = (!titleQuery.isEmpty && dateRange == nil) ? 3 : 8
-        let visibleResults = Array(results.prefix(limit))
         let introduction = introductionText(
             count: totalCount,
             range: dateRange,
