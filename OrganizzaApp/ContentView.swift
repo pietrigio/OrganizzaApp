@@ -3896,15 +3896,40 @@ struct SearchView: View {
     @State private var query = ""
 
     private var items: [CalendarEntry] {
-        store.entries.filter { entry in
+        let now = Date()
+        let matchingValidEntries = store.entries.filter { entry in
             let matchesQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || entry.title.localizedCaseInsensitiveContains(query)
                 || entry.notes.localizedCaseInsensitiveContains(query)
             guard matchesQuery else { return false }
             guard let start = entry.date else { return true }
-            return (entry.endDate ?? start) >= Date()
-        }.sorted {
-            ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture)
+            return (entry.endDate ?? start) >= now
+        }
+
+        // Per compleanni e festività la ricerca mostra soltanto la prossima
+        // occorrenza corrispondente alla query, come nella vista Totale.
+        let specialEntries = matchingValidEntries.filter {
+            specialOccurrenceGroupKey(for: $0, categories: store.categories) != nil
+        }
+        let groupedSpecialEntries = Dictionary(grouping: specialEntries) {
+            specialOccurrenceGroupKey(for: $0, categories: store.categories) ?? $0.id.uuidString
+        }
+        let nextSpecialOccurrences = groupedSpecialEntries.values.compactMap { group in
+            group.min { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
+        }
+
+        let ordinaryEntries = matchingValidEntries.filter {
+            specialOccurrenceGroupKey(for: $0, categories: store.categories) == nil
+        }
+        return (ordinaryEntries + nextSpecialOccurrences).sorted {
+            switch ($0.date, $1.date) {
+            case let (left?, right?):
+                if left != right { return left < right }
+                return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+            }
         }
     }
 
