@@ -1196,16 +1196,54 @@ struct ContentView: View {
             let now = Date()
             // Stesso intervallo della build #62, che importava correttamente gli eventi.
             let startDate = Calendar.current.date(byAdding: .day, value: -90, to: now) ?? now
-            let endDate = Calendar.current.date(byAdding: .year, value: 2, to: now) ?? now
-            let predicate = eventStore.predicateForEvents(withStart: startDate, end: endDate, calendars: nil)
+            let regularEndDate = Calendar.current.date(byAdding: .year, value: 2, to: now) ?? now
+            let holidayEndDate = Calendar.current.date(byAdding: .year, value: 10, to: now) ?? regularEndDate
+            let regularPredicate = eventStore.predicateForEvents(
+                withStart: startDate,
+                end: regularEndDate,
+                calendars: nil
+            )
+
             func seriesKey(for event: EKEvent) -> String {
                 let externalID = event.calendarItemExternalIdentifier ?? ""
                 let stableID = externalID.isEmpty ? event.calendarItemIdentifier : externalID
                 return "\(event.calendar.calendarIdentifier)::\(stableID)"
             }
-            let fetchedEvents = eventStore.events(matching: predicate).filter { event in
+
+            // Gli eventi normali mantengono la finestra originale di due anni.
+            // Solo i calendari Festività vengono letti su un orizzonte più ampio,
+            // così le festività annuali restano disponibili anche oltre il 2028.
+            let holidayCalendars = eventStore.calendars(for: .event)
+                .filter { isHolidayCalendarName($0.title) }
+            let holidayPredicate = eventStore.predicateForEvents(
+                withStart: startDate,
+                end: holidayEndDate,
+                calendars: holidayCalendars
+            )
+
+            var queriedEvents = eventStore.events(matching: regularPredicate)
+            if !holidayCalendars.isEmpty {
+                queriedEvents.append(contentsOf: eventStore.events(matching: holidayPredicate))
+            }
+
+            // La query ordinaria e quella estesa delle festività si sovrappongono
+            // nei primi due anni: rimuove la doppia restituzione dello stesso
+            // elemento EventKit, preservando occorrenze diverse della stessa serie.
+            var fetchedEventKeys = Set<String>()
+            let fetchedEvents = queriedEvents.filter { event in
                 let calendarName = normalizedImportedHolidayTitle(event.calendar.title)
-                return !calendarName.contains("compleann") && !calendarName.contains("birthday")
+                guard !calendarName.contains("compleann") &&
+                      !calendarName.contains("birthday") else {
+                    return false
+                }
+                let itemIdentifier = event.calendarItemExternalIdentifier
+                    ?? event.calendarItemIdentifier
+                let occurrenceDate = event.occurrenceDate ?? event.startDate ?? .distantPast
+                let occurrenceTimestamp = Int64(occurrenceDate.timeIntervalSince1970.rounded())
+                let key = "\(event.calendar.calendarIdentifier)::\(itemIdentifier)::\(occurrenceTimestamp)"
+                return fetchedEventKeys.insert(key).inserted
+            }.sorted {
+                ($0.startDate ?? .distantPast) < ($1.startDate ?? .distantPast)
             }
 
             func eventHolidayKey(_ event: EKEvent) -> String? {
@@ -1415,7 +1453,11 @@ struct ContentView: View {
 
                 // La serie è già stata acquisita: non importare occorrenze nuove
                 // create successivamente o rese visibili da modifiche su Apple.
-                if previouslyImportedSeriesIDs.contains(seriesIdentifier) {
+                // Le serie ordinarie restano immutate dopo la prima importazione.
+                // Le serie Festività, invece, devono poter aggiungere le nuove
+                // occorrenze annuali che emergono nell'intervallo esteso.
+                if previouslyImportedSeriesIDs.contains(seriesIdentifier),
+                   !isHolidayCalendarName(event.calendar.title) {
                     continue
                 }
 
