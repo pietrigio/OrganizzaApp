@@ -12,8 +12,10 @@ struct AppCategory: Identifiable, Codable, Hashable {
     var isSystemManaged: Bool {
         let normalized = name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return ["compleanni", "compleanno", "birthday", "birthdays",
-                "festivita", "holiday", "holidays"].contains(normalized)
+        return normalized.contains("compleann")
+            || normalized.contains("birthday")
+            || normalized.contains("festivita")
+            || normalized.contains("holiday")
     }
 
     var notificationEmoji: String {
@@ -100,13 +102,12 @@ private func isFullCivilDayTimeBlock(
 
 private func isHolidayCategoryName(_ name: String?) -> Bool {
     let normalized = normalizedImportedHolidayTitle(name)
-    return normalized == "festivita" || normalized == "holiday" || normalized == "holidays"
+    return normalized.contains("festivita") || normalized.contains("holiday")
 }
 
 private func isBirthdayCategoryName(_ name: String?) -> Bool {
     let normalized = normalizedImportedHolidayTitle(name)
-    return normalized == "compleanni" || normalized == "compleanno"
-        || normalized == "birthday" || normalized == "birthdays"
+    return normalized.contains("compleann") || normalized.contains("birthday")
 }
 
 private func isSquareCalendarEventTag(_ entry: CalendarEntry, category: AppCategory) -> Bool {
@@ -2502,20 +2503,27 @@ struct MonthWeekRow: View {
                     ForEach(segments.filter { $0.lane == lane }) { segment in
                         let category = store.category(segment.entry)
                         let isSquare = isSquareCalendarEventTag(segment.entry, category: category)
+                        let cornerRadius: CGFloat = isSquare ? 0 : 5
+                        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+                        let fullWidth = segmentWidth * CGFloat(segment.endColumn - segment.startColumn + 1)
+                        let horizontalGap: CGFloat = 2
+                        let visibleWidth = max(1, fullWidth - horizontalGap * 2)
                         Button { onEntry(segment.entry) } label: {
                             HStack(spacing: 3) {
-                                if segment.beginsHere { Circle().fill(Color(hex: store.category(segment.entry).hex)).frame(width: 5, height: 5) }
+                                if segment.beginsHere { Circle().fill(Color(hex: category.hex)).frame(width: 5, height: 5) }
                                 Text(segment.entry.title).font(.system(size: 9, weight: .semibold)).lineLimit(1)
                                 Spacer(minLength: 0)
                             }
                             .foregroundStyle(p.primary)
                             .padding(.horizontal, segment.beginsHere ? 4 : 3)
-                            .frame(width: segmentWidth * CGFloat(segment.endColumn - segment.startColumn + 1), height: 18, alignment: .leading)
-                            .background(Color(hex: store.category(segment.entry).hex).opacity(0.32))
-                            .clipShape(RoundedRectangle(cornerRadius: isSquare ? 0 : 5))
+                            .frame(width: visibleWidth, height: 18, alignment: .leading)
+                            .background {
+                                shape.fill(Color(hex: category.hex).opacity(0.32))
+                            }
+                            .clipShape(shape)
                         }
                         .buttonStyle(.plain)
-                        .offset(x: segmentWidth * CGFloat(segment.startColumn))
+                        .offset(x: segmentWidth * CGFloat(segment.startColumn) + horizontalGap)
                     }
                 }.frame(height: 18)
             }
