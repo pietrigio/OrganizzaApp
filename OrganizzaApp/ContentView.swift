@@ -148,7 +148,7 @@ private func normalizingAndDeduplicatingImportedHolidays(
     _ entries: [CalendarEntry],
     categories: [AppCategory]
 ) -> [CalendarEntry] {
-    var normalizedEntries = entries.map { original -> CalendarEntry in
+    let normalizedEntries = entries.map { original -> CalendarEntry in
         var entry = original
         let categoryName = categories.first(where: { $0.id == entry.categoryID })?.name
         let importedHoliday = entry.sourceKind == "holiday"
@@ -186,7 +186,6 @@ private func normalizingAndDeduplicatingImportedHolidays(
         result.append(entry)
     }
 
-    normalizedEntries.removeAll(keepingCapacity: false)
     return result
 }
 
@@ -215,11 +214,13 @@ private func isHolidayCalendarName(_ name: String) -> Bool {
         excludedCalendarEventIDs = Set(d.stringArray(forKey: excludedCalendarEventKey) ?? [])
         excludedCalendarSeriesIDs = Set(d.stringArray(forKey: excludedCalendarSeriesKey) ?? [])
         excludedReminderIDs = Set(d.stringArray(forKey: excludedReminderKey) ?? [])
+        let loadedCategories: [AppCategory]
         if let data = d.data(forKey: categoryKey), let value = try? JSONDecoder().decode([AppCategory].self, from: data) {
-            categories = value
+            loadedCategories = value
         } else {
-            categories = [AppCategory(name: "Predefinito", hex: "8B929B"), AppCategory(name: "Università", hex: "3988DB"), AppCategory(name: "Viaggi", hex: "D6A64B"), AppCategory(name: "Svago", hex: "A875C9"), AppCategory(name: "Lavoro", hex: "42A878"), AppCategory(name: "Promemoria", hex: "E56A63"), AppCategory(name: "Personale", hex: "8B929B"), AppCategory(name: "Compleanni", hex: "D98AA7")]
+            loadedCategories = [AppCategory(name: "Predefinito", hex: "8B929B"), AppCategory(name: "Università", hex: "3988DB"), AppCategory(name: "Viaggi", hex: "D6A64B"), AppCategory(name: "Svago", hex: "A875C9"), AppCategory(name: "Lavoro", hex: "42A878"), AppCategory(name: "Promemoria", hex: "E56A63"), AppCategory(name: "Personale", hex: "8B929B"), AppCategory(name: "Compleanni", hex: "D98AA7")]
         }
+        categories = loadedCategories
         if let data = d.data(forKey: entryKey), let value = try? JSONDecoder().decode([CalendarEntry].self, from: data) {
             let migratedEntries = value.map { item in
                 var migrated = item
@@ -252,7 +253,7 @@ private func isHolidayCalendarName(_ name: String) -> Bool {
             // copie erano già state salvate come all-day.
             let cleanedEntries = normalizingAndDeduplicatingImportedHolidays(
                 migratedEntries,
-                categories: categories
+                categories: loadedCategories
             )
             entries = cleanedEntries
             if cleanedEntries != migratedEntries,
