@@ -98,67 +98,95 @@ private func isFullCivilDayTimeBlock(
     return endsAtLastMinute || endsAtNextMidnight
 }
 
-private func areDuplicateHolidayCopies(
-    _ first: CalendarEntry,
-    _ second: CalendarEntry,
-    calendar: Calendar = .current
-) -> Bool {
-    guard first.sourceKind == "holiday",
-          second.sourceKind == "holiday",
-          normalizedImportedHolidayTitle(first.title)
-            == normalizedImportedHolidayTitle(second.title),
-          !normalizedImportedHolidayTitle(first.title).isEmpty else {
-        return false
-    }
-
-    let allDayEntry: CalendarEntry
-    let timedEntry: CalendarEntry
-    if first.isAllDay == true && second.isAllDay == false {
-        allDayEntry = first
-        timedEntry = second
-    } else if second.isAllDay == true && first.isAllDay == false {
-        allDayEntry = second
-        timedEntry = first
-    } else {
-        return false
-    }
-
-    guard let allDayDate = allDayEntry.date,
-          let timedDate = timedEntry.date,
-          calendar.isDate(allDayDate, inSameDayAs: timedDate) else {
-        return false
-    }
-
-    return isFullCivilDayTimeBlock(
-        startDate: timedDate,
-        endDate: timedEntry.endDate,
-        calendar: calendar
-    )
+private func isHolidayCategoryName(_ name: String?) -> Bool {
+    let normalized = normalizedImportedHolidayTitle(name)
+    return normalized == "festivita" || normalized == "holiday" || normalized == "holidays"
 }
 
-private func removingDuplicateHolidayCopies(_ entries: [CalendarEntry]) -> [CalendarEntry] {
-    var result: [CalendarEntry] = []
-    result.reserveCapacity(entries.count)
+private func isBirthdayCategoryName(_ name: String?) -> Bool {
+    let normalized = normalizedImportedHolidayTitle(name)
+    return normalized == "compleanni" || normalized == "compleanno"
+        || normalized == "birthday" || normalized == "birthdays"
+}
 
-    for entry in entries {
-        guard entry.sourceKind == "holiday" else {
+private func isSquareCalendarEventTag(_ entry: CalendarEntry, category: AppCategory) -> Bool {
+    isHolidayCategoryName(category.name)
+        || isBirthdayCategoryName(category.name)
+        || entry.sourceKind == "holiday"
+        || entry.sourceKind == "birthday"
+}
+
+private func holidayAllDayEndDate(from startDate: Date, sourceEndDate: Date?) -> Date {
+    let calendar = Calendar.current
+    let startOfDay = calendar.startOfDay(for: startDate)
+    guard let sourceEndDate else {
+        return calendar.date(byAdding: .day, value: 1, to: startOfDay) ?? startOfDay
+    }
+
+    let endOfDay = calendar.startOfDay(for: sourceEndDate)
+    let dayDifference = max(0, calendar.dateComponents([.day], from: startOfDay, to: endOfDay).day ?? 0)
+    let endTime = calendar.dateComponents([.hour, .minute, .second], from: sourceEndDate)
+    let endsAtMidnight = endTime.hour == 0 && endTime.minute == 0 && endTime.second == 0
+    let inclusiveDays = max(1, dayDifference + (dayDifference > 0 && !endsAtMidnight ? 1 : 0))
+
+    return calendar.date(byAdding: .day, value: inclusiveDays, to: startOfDay)
+        ?? (calendar.date(byAdding: .day, value: 1, to: startOfDay) ?? startOfDay)
+}
+
+private func holidayOccurrenceKey(title: String?, date: Date?) -> String? {
+    guard let date else { return nil }
+    let normalizedTitle = normalizedImportedHolidayTitle(title)
+    guard !normalizedTitle.isEmpty else { return nil }
+    let components = Calendar.current.dateComponents([.year, .month, .day], from: date)
+    guard let year = components.year, let month = components.month, let day = components.day else {
+        return nil
+    }
+    return "\(normalizedTitle)::\(year)-\(month)-\(day)"
+}
+
+private func normalizingAndDeduplicatingImportedHolidays(
+    _ entries: [CalendarEntry],
+    categories: [AppCategory]
+) -> [CalendarEntry] {
+    var normalizedEntries = entries.map { original -> CalendarEntry in
+        var entry = original
+        let categoryName = categories.first(where: { $0.id == entry.categoryID })?.name
+        let importedHoliday = entry.sourceKind == "holiday"
+            || ((entry.sourceKind == "event" || entry.sourceKind == nil)
+                && entry.sourceIdentifier != nil
+                && isHolidayCategoryName(categoryName))
+
+        guard importedHoliday else { return entry }
+
+        if let originalDate = entry.date {
+            let startOfDay = Calendar.current.startOfDay(for: originalDate)
+            entry.date = startOfDay
+            entry.endDate = holidayAllDayEndDate(from: originalDate, sourceEndDate: entry.endDate)
+        }
+        entry.isAllDay = true
+        entry.sourceKind = "holiday"
+        entry.needsReview = false
+        return entry
+    }
+
+    var seenKeys = Set<String>()
+    var result: [CalendarEntry] = []
+    result.reserveCapacity(normalizedEntries.count)
+
+    for entry in normalizedEntries {
+        guard entry.sourceKind == "holiday",
+              let key = holidayOccurrenceKey(title: entry.title, date: entry.date) else {
             result.append(entry)
             continue
         }
 
-        if let duplicateIndex = result.firstIndex(where: {
-            areDuplicateHolidayCopies(entry, $0)
-        }) {
-            // Conserva sempre la copia correttamente marcata "Tutto il giorno".
-            if entry.isAllDay == true && result[duplicateIndex].isAllDay != true {
-                result[duplicateIndex] = entry
-            }
-            continue
-        }
-
+        // Una festività identifica un solo impegno per titolo e giorno,
+        // anche quando due calendari Apple la forniscono entrambi all-day.
+        guard seenKeys.insert(key).inserted else { continue }
         result.append(entry)
     }
 
+    normalizedEntries.removeAll(keepingCapacity: false)
     return result
 }
 
@@ -219,9 +247,13 @@ private func isHolidayCalendarName(_ name: String) -> Bool {
                 }
                 return migrated
             }
-            // Ripulisce i doppioni già salvati: festività all-day e copia oraria
-            // 00:00–23:59 dello stesso giorno rappresentano un solo impegno.
-            let cleanedEntries = removingDuplicateHolidayCopies(migratedEntries)
+            // Normalizza tutte le festività importate come giornata intera e
+            // conserva un solo evento per titolo e data, anche se entrambe le
+            // copie erano già state salvate come all-day.
+            let cleanedEntries = normalizingAndDeduplicatingImportedHolidays(
+                migratedEntries,
+                categories: categories
+            )
             entries = cleanedEntries
             if cleanedEntries != migratedEntries,
                let cleanedData = try? JSONEncoder().encode(cleanedEntries) {
@@ -1171,60 +1203,62 @@ struct ContentView: View {
                 return "\(event.calendar.calendarIdentifier)::\(stableID)"
             }
             let fetchedEvents = eventStore.events(matching: predicate).filter { event in
-                let calendarName = event.calendar.title.lowercased()
-                return !calendarName.contains("compleann") &&
-                    !calendarName.contains("birthday")
+                let calendarName = normalizedImportedHolidayTitle(event.calendar.title)
+                return !calendarName.contains("compleann") && !calendarName.contains("birthday")
             }
 
-            func isDuplicateHolidayEvent(_ first: EKEvent, _ second: EKEvent) -> Bool {
-                guard isHolidayCalendarName(first.calendar.title),
-                      isHolidayCalendarName(second.calendar.title),
-                      normalizedImportedHolidayTitle(first.title)
-                        == normalizedImportedHolidayTitle(second.title),
-                      !normalizedImportedHolidayTitle(first.title).isEmpty else {
-                    return false
+            func eventHolidayKey(_ event: EKEvent) -> String? {
+                guard isHolidayCalendarName(event.calendar.title) else { return nil }
+                return holidayOccurrenceKey(title: event.title, date: event.startDate)
+            }
+
+            let sourceHolidayEvents = fetchedEvents
+                .filter { isHolidayCalendarName($0.calendar.title) }
+                .sorted { first, second in
+                    if first.isAllDay != second.isAllDay { return first.isAllDay }
+                    let firstKey = "\(first.calendar.calendarIdentifier)::\(first.eventIdentifier ?? first.calendarItemIdentifier)"
+                    let secondKey = "\(second.calendar.calendarIdentifier)::\(second.eventIdentifier ?? second.calendarItemIdentifier)"
+                    return firstKey < secondKey
                 }
 
-                let allDayEvent: EKEvent
-                let timedEvent: EKEvent
-                if first.isAllDay && !second.isAllDay {
-                    allDayEvent = first
-                    timedEvent = second
-                } else if second.isAllDay && !first.isAllDay {
-                    allDayEvent = second
-                    timedEvent = first
-                } else {
-                    return false
+            var seenHolidayKeys = Set<String>()
+            var canonicalHolidayEvents: [EKEvent] = []
+            for event in sourceHolidayEvents {
+                guard let key = eventHolidayKey(event) else {
+                    canonicalHolidayEvents.append(event)
+                    continue
                 }
+                if seenHolidayKeys.insert(key).inserted {
+                    canonicalHolidayEvents.append(event)
+                }
+            }
 
-                let calendar = Calendar.current
-                guard calendar.isDate(allDayEvent.startDate, inSameDayAs: timedEvent.startDate) else {
+            let holidayKeys = Set(canonicalHolidayEvents.compactMap { eventHolidayKey($0) })
+            let equivalentCopiesFromOtherCalendars = fetchedEvents.filter { event in
+                guard !isHolidayCalendarName(event.calendar.title),
+                      let key = holidayOccurrenceKey(title: event.title, date: event.startDate),
+                      holidayKeys.contains(key) else {
                     return false
                 }
-                return isFullCivilDayTimeBlock(
-                    startDate: timedEvent.startDate,
-                    endDate: timedEvent.endDate,
-                    calendar: calendar
+                return event.isAllDay || isFullCivilDayTimeBlock(
+                    startDate: event.startDate,
+                    endDate: event.endDate,
+                    calendar: .current
                 )
             }
 
-            // Prima normalizza le copie fra calendari diversi, poi applica le
-            // esclusioni: se una copia è stata eliminata dall'utente, non rientra
-            // sotto forma dell'altra rappresentazione della stessa festività.
-            var canonicalEvents: [EKEvent] = []
-            canonicalEvents.reserveCapacity(fetchedEvents.count)
-            for event in fetchedEvents {
-                if let duplicateIndex = canonicalEvents.firstIndex(where: {
-                    isDuplicateHolidayEvent(event, $0)
-                }) {
-                    if event.isAllDay && !canonicalEvents[duplicateIndex].isAllDay {
-                        canonicalEvents[duplicateIndex] = event
-                    }
-                    continue
-                }
-                canonicalEvents.append(event)
+            let removedCopyIDs = Set(equivalentCopiesFromOtherCalendars.map {
+                $0.eventIdentifier ?? $0.calendarItemIdentifier
+            })
+            let canonicalEvents = canonicalHolidayEvents + fetchedEvents.filter { event in
+                if isHolidayCalendarName(event.calendar.title) { return false }
+                let identifier = event.eventIdentifier ?? event.calendarItemIdentifier
+                return !removedCopyIDs.contains(identifier)
             }
 
+            // Normalizza e deduplica le festività prima di applicare le esclusioni.
+            // Se una copia è stata eliminata dall'utente, la copia equivalente non
+            // rientra importata da un secondo calendario Apple.
             let events = canonicalEvents.filter { event in
                 let identifier = event.eventIdentifier ?? event.calendarItemIdentifier
                 return !store.isCalendarEventExcluded(identifier) &&
@@ -1358,6 +1392,22 @@ struct ContentView: View {
                             repaired.sourceSeriesIdentifier = seriesIdentifier
                         }
                     }
+                    let previousCategoryName = store.categories.first(where: { $0.id == old.categoryID })?.name
+                    let importedHoliday = isHolidayCalendarName(event.calendar.title)
+                        || old.sourceKind == "holiday"
+                        || (old.sourceIdentifier != nil && isHolidayCategoryName(previousCategoryName))
+                    if importedHoliday {
+                        let holidayStart = Calendar.current.startOfDay(for: event.startDate)
+                        repaired.categoryID = holidayCategory
+                        repaired.date = holidayStart
+                        repaired.endDate = holidayAllDayEndDate(
+                            from: event.startDate,
+                            sourceEndDate: event.endDate
+                        )
+                        repaired.isAllDay = true
+                        repaired.sourceKind = "holiday"
+                        repaired.needsReview = false
+                    }
                     if repaired != old { repairedOccurrences.append(repaired) }
                     continue
                 }
@@ -1371,18 +1421,23 @@ struct ContentView: View {
                 let incomingTitle = event.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                     ? event.title!
                     : "Evento senza titolo"
-                let calendarName = event.calendar.title.lowercased()
                 let isHoliday = isHolidayCalendarName(event.calendar.title)
+                let importedStartDate = isHoliday
+                    ? Calendar.current.startOfDay(for: event.startDate)
+                    : event.startDate
+                let importedEndDate = isHoliday
+                    ? holidayAllDayEndDate(from: event.startDate, sourceEndDate: event.endDate)
+                    : event.endDate
 
                 insertedEvents.append(CalendarEntry(
                     title: incomingTitle,
                     categoryID: isHoliday ? holidayCategory : eventCategory,
-                    date: event.startDate,
-                    endDate: event.endDate,
+                    date: importedStartDate,
+                    endDate: importedEndDate,
                     notes: event.notes ?? "",
                     reminderEnabled: false,
                     reminderHours: 0,
-                    isAllDay: event.isAllDay,
+                    isAllDay: isHoliday || event.isAllDay,
                     completed: false,
                     sourceIdentifier: identifier,
                     sourceKind: isHoliday ? "holiday" : "event",
@@ -1398,7 +1453,10 @@ struct ContentView: View {
             }
 
             for occurrence in repairedOccurrences { store.update(occurrence) }
-            let mergedEntries = removingDuplicateHolidayCopies(store.entries + insertedEvents)
+            let mergedEntries = normalizingAndDeduplicatingImportedHolidays(
+                store.entries + insertedEvents,
+                categories: store.categories
+            )
             if mergedEntries != store.entries {
                 store.entries = mergedEntries
             }
@@ -1898,7 +1956,9 @@ private struct WeeklyHorizontalCalendarGrid: View {
 
     private func timelineCard(_ segment: WeeklyTimelineSegment) -> some View {
         let category = categories.first(where: { $0.id == segment.entry.categoryID })
-        let color = Color(hex: category?.hex ?? "8B929B")
+            ?? AppCategory(name: "Predefinito", hex: "8B929B")
+        let color = Color(hex: category.hex)
+        let cornerRadius: CGFloat = isSquareCalendarEventTag(segment.entry, category: category) ? 0 : 5
         let width = segmentWidth(segment)
         return HStack(spacing: 3) {
             Text(segment.entry.title)
@@ -1915,8 +1975,8 @@ private struct WeeklyHorizontalCalendarGrid: View {
         }
         .padding(.horizontal, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(color.opacity(palette.dark ? 0.40 : 0.22), in: RoundedRectangle(cornerRadius: 5))
-        .overlay(RoundedRectangle(cornerRadius: 5).stroke(color.opacity(0.80), lineWidth: 0.7))
+        .background(color.opacity(palette.dark ? 0.40 : 0.22), in: RoundedRectangle(cornerRadius: cornerRadius))
+        .overlay(RoundedRectangle(cornerRadius: cornerRadius).stroke(color.opacity(0.80), lineWidth: 0.7))
         .opacity(segment.entry.completed ? 0.58 : 1)
         .contentShape(Rectangle())
         .onTapGesture {
@@ -1942,6 +2002,7 @@ private struct AllDayEventChip: View {
 
     var body: some View {
         let color = Color(hex: category.hex)
+        let cornerRadius: CGFloat = isSquareCalendarEventTag(entry, category: category) ? 0 : 5
         Button(action: action) {
             HStack(spacing: 5) {
                 Text(entry.title)
@@ -1952,8 +2013,8 @@ private struct AllDayEventChip: View {
             }
             .padding(.horizontal, 7)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .background(color.opacity(palette.dark ? 0.40 : 0.22), in: RoundedRectangle(cornerRadius: 5))
-            .overlay(RoundedRectangle(cornerRadius: 5).stroke(color.opacity(0.80), lineWidth: 0.7))
+            .background(color.opacity(palette.dark ? 0.40 : 0.22), in: RoundedRectangle(cornerRadius: cornerRadius))
+            .overlay(RoundedRectangle(cornerRadius: cornerRadius).stroke(color.opacity(0.80), lineWidth: 0.7))
         }
         .buttonStyle(.plain)
         .disabled(entry.isReadOnly)
@@ -2260,7 +2321,9 @@ private struct HourlyCalendarGrid: View {
 
     private func eventCard(_ segment: TimeGridSegment) -> some View {
         let category = categories.first(where: { $0.id == segment.entry.categoryID })
-        let color = Color(hex: category?.hex ?? "8B929B")
+            ?? AppCategory(name: "Predefinito", hex: "8B929B")
+        let color = Color(hex: category.hex)
+        let cornerRadius: CGFloat = isSquareCalendarEventTag(segment.entry, category: category) ? 0 : 6
         let height = eventHeight(for: segment)
         return VStack(alignment: .leading, spacing: 2) {
             Text(segment.entry.title)
@@ -2278,8 +2341,8 @@ private struct HourlyCalendarGrid: View {
         .padding(.horizontal, 4)
         .padding(.vertical, 3)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(color.opacity(palette.dark ? 0.38 : 0.20), in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(color.opacity(0.75), lineWidth: 0.8))
+        .background(color.opacity(palette.dark ? 0.38 : 0.20), in: RoundedRectangle(cornerRadius: cornerRadius))
+        .overlay(RoundedRectangle(cornerRadius: cornerRadius).stroke(color.opacity(0.75), lineWidth: 0.8))
         .opacity(segment.entry.completed ? 0.58 : 1)
         .contentShape(Rectangle())
         .onTapGesture {
@@ -2380,6 +2443,8 @@ struct MonthWeekRow: View {
                 GeometryReader { geometry in
                     let segmentWidth = geometry.size.width / 7
                     ForEach(segments.filter { $0.lane == lane }) { segment in
+                        let category = store.category(segment.entry)
+                        let isSquare = isSquareCalendarEventTag(segment.entry, category: category)
                         Button { onEntry(segment.entry) } label: {
                             HStack(spacing: 3) {
                                 if segment.beginsHere { Circle().fill(Color(hex: store.category(segment.entry).hex)).frame(width: 5, height: 5) }
@@ -2391,10 +2456,10 @@ struct MonthWeekRow: View {
                             .frame(width: segmentWidth * CGFloat(segment.endColumn - segment.startColumn + 1), height: 18, alignment: .leading)
                             .background(Color(hex: store.category(segment.entry).hex).opacity(0.32))
                             .clipShape(UnevenRoundedRectangle(cornerRadii: .init(
-                                topLeading: segment.beginsHere ? 5 : 0,
-                                bottomLeading: segment.beginsHere ? 5 : 0,
-                                bottomTrailing: segment.endsHere ? 5 : 0,
-                                topTrailing: segment.endsHere ? 5 : 0
+                                topLeading: isSquare ? 0 : (segment.beginsHere ? 5 : 0),
+                                bottomLeading: isSquare ? 0 : (segment.beginsHere ? 5 : 0),
+                                bottomTrailing: isSquare ? 0 : (segment.endsHere ? 5 : 0),
+                                topTrailing: isSquare ? 0 : (segment.endsHere ? 5 : 0)
                             )))
                         }
                         .buttonStyle(.plain)
@@ -2434,10 +2499,10 @@ struct EventChip: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(hex: category.hex).opacity(0.30))
         .clipShape(UnevenRoundedRectangle(cornerRadii: .init(
-            topLeading: isStart ? 5 : 0,
-            bottomLeading: isStart ? 5 : 0,
-            bottomTrailing: isEnd ? 5 : 0,
-            topTrailing: isEnd ? 5 : 0
+            topLeading: isSquareCalendarEventTag(entry, category: category) ? 0 : (isStart ? 5 : 0),
+            bottomLeading: isSquareCalendarEventTag(entry, category: category) ? 0 : (isStart ? 5 : 0),
+            bottomTrailing: isSquareCalendarEventTag(entry, category: category) ? 0 : (isEnd ? 5 : 0),
+            topTrailing: isSquareCalendarEventTag(entry, category: category) ? 0 : (isEnd ? 5 : 0)
         )))
     }
 }
