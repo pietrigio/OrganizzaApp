@@ -66,14 +66,6 @@ final class OrganizzaAppDelegate: NSObject, UIApplicationDelegate, UNUserNotific
 struct OrganizzaApp: App {
     @UIApplicationDelegateAdaptor(OrganizzaAppDelegate.self) private var appDelegate
 
-    init() {
-        // Aggiorna presso iOS gli App Shortcuts effettivamente forniti
-        // da questa versione dell'app, evitando metadati Siri obsoleti.
-        if #available(iOS 26.0, *) {
-            OrganizzaAppShortcuts.updateAppShortcutParameters()
-        }
-    }
-
     var body: some Scene {
         WindowGroup { ContentView() }
     }

@@ -4,20 +4,20 @@ import SwiftUI
 
 @available(iOS 26.0, *)
 struct AskOrganizzaIntent: AppIntent {
-    static var title: LocalizedStringResource = "Ricerca nel calendario personale"
+    static var title: LocalizedStringResource = "Chiedi a Organizza"
     static var description = IntentDescription(
-        "Cerca e mostra eventi, festività, compleanni e promemoria nel calendario personale di Organizza. Non invia e non legge messaggi."
+        "Consulta gli impegni di Organizza per data, titolo, categoria e ricorrenze."
     )
 
     @Parameter(
-        title: "Ricerca nel calendario",
-        description: "Testo o nome dell'impegno da cercare nel calendario di Organizza.",
-        requestValueDialog: "Che cosa vuoi cercare nel calendario Organizza?"
+        title: "Domanda",
+        description: "Puoi fare qualsiasi domanda sul calendario: eventi per nome, date, tag, promemoria e combinazioni.",
+        requestValueDialog: "Che cosa vuoi sapere sul tuo calendario?"
     )
     var question: String
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Cerca nel calendario Organizza: \(\.$question)")
+        Summary("Rispondi a \(\.$question)")
     }
 
     @MainActor
@@ -88,7 +88,7 @@ struct OrganizzaAppShortcuts: AppShortcutsProvider {
             phrases: [
                 "Chiedi a \(.applicationName)"
             ],
-            shortTitle: "Calendario Organizza",
+            shortTitle: "Chiedi a Organizza",
             systemImageName: "calendar"
         )
     }

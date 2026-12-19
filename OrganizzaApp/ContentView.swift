@@ -195,6 +195,136 @@ private func isHolidayCalendarName(_ name: String) -> Bool {
     return normalized.contains("festivita") || normalized.contains("holiday")
 }
 
+private func isSpecialCalendarEntry(
+    _ entry: CalendarEntry,
+    categories: [AppCategory]
+) -> Bool {
+    if entry.sourceKind == "holiday" || entry.sourceKind == "birthday" {
+        return true
+    }
+    let categoryName = categories.first(where: { $0.id == entry.categoryID })?.name
+    return isHolidayCategoryName(categoryName) || isBirthdayCategoryName(categoryName)
+}
+
+private func specialOccurrenceGroupKey(
+    for entry: CalendarEntry,
+    categories: [AppCategory]
+) -> String? {
+    guard isSpecialCalendarEntry(entry, categories: categories) else { return nil }
+
+    let categoryName = categories.first(where: { $0.id == entry.categoryID })?.name
+    let isBirthday = entry.sourceKind == "birthday" || isBirthdayCategoryName(categoryName)
+    let normalizedTitle = normalizedImportedHolidayTitle(entry.title)
+    guard !normalizedTitle.isEmpty else { return nil }
+
+    if isBirthday {
+        // La sincronizzazione Rubrica salva l'identificativo come contactID-anno.
+        // Togliendo l'anno raggruppiamo le occorrenze dello stesso contatto.
+        if let sourceID = entry.sourceIdentifier,
+           let suffixRange = sourceID.range(of: #"-\d{4}$"#, options: .regularExpression) {
+            return "birthday::\(sourceID[..<suffixRange.lowerBound])"
+        }
+        return "birthday::\(normalizedTitle)"
+    }
+
+    return "holiday::\(normalizedTitle)"
+}
+
+private func holidayCivilDayKey(_ date: Date, calendar: Calendar = .current) -> String {
+    let components = calendar.dateComponents([.year, .month, .day], from: date)
+    return "\(components.year ?? 0)-\(components.month ?? 0)-\(components.day ?? 0)"
+}
+
+private func easterSundayDate(for year: Int, calendar: Calendar = .current) -> Date? {
+    // Computus gregoriano (Meeus/Jones/Butcher).
+    let a = year % 19
+    let b = year / 100
+    let c = year % 100
+    let d = b / 4
+    let e = b % 4
+    let f = (b + 8) / 25
+    let g = (b - f + 1) / 3
+    let h = (19 * a + b - d - g + 15) % 30
+    let i = c / 4
+    let k = c % 4
+    let l = (32 + 2 * e + 2 * i - h - k) % 7
+    let m = (a + 11 * h + 22 * l) / 451
+    let value = h + l - 7 * m + 114
+    let month = value / 31
+    let day = (value % 31) + 1
+
+    return calendar.date(from: DateComponents(year: year, month: month, day: day))
+}
+
+private func italianNationalHolidayFallbackEntries(
+    years: ClosedRange<Int>,
+    categoryID: UUID,
+    existingEntries: [CalendarEntry],
+    calendar: Calendar = .current
+) -> [CalendarEntry] {
+    let existingDays = Set(existingEntries.compactMap { entry -> String? in
+        guard entry.sourceKind == "holiday", let date = entry.date else { return nil }
+        return holidayCivilDayKey(date, calendar: calendar)
+    })
+
+    var generated: [CalendarEntry] = []
+    for year in years {
+        var dates: [(String, Date)] = []
+        let fixed: [(String, Int, Int)] = [
+            ("Capodanno", 1, 1),
+            ("Epifania", 1, 6),
+            ("Festa della Liberazione", 4, 25),
+            ("Festa dei Lavoratori", 5, 1),
+            ("Festa della Repubblica", 6, 2),
+            ("Ferragosto", 8, 15),
+            ("Tutti i Santi", 11, 1),
+            ("Immacolata Concezione", 12, 8),
+            ("Natale di Gesù", 12, 25),
+            ("Santo Stefano", 12, 26)
+        ]
+
+        for (title, month, day) in fixed {
+            if let date = calendar.date(from: DateComponents(year: year, month: month, day: day)) {
+                dates.append((title, date))
+            }
+        }
+
+        if let easter = easterSundayDate(for: year, calendar: calendar) {
+            dates.append(("Pasqua", easter))
+            if let easterMonday = calendar.date(byAdding: .day, value: 1, to: easter) {
+                dates.append(("Lunedì dell'Angelo", easterMonday))
+            }
+        }
+
+        for (title, rawDate) in dates {
+            let start = calendar.startOfDay(for: rawDate)
+            let dayKey = holidayCivilDayKey(start, calendar: calendar)
+            // Se EventKit ha già restituito una festività per quel giorno,
+            // non aggiunge una seconda rappresentazione sintetica.
+            guard !existingDays.contains(dayKey),
+                  let end = calendar.date(byAdding: .day, value: 1, to: start) else {
+                continue
+            }
+
+            let components = calendar.dateComponents([.year, .month, .day], from: start)
+            let identifier = "organizza-italian-holiday-\(components.year ?? year)-\(components.month ?? 0)-\(components.day ?? 0)"
+            generated.append(CalendarEntry(
+                title: title,
+                categoryID: categoryID,
+                date: start,
+                endDate: end,
+                isAllDay: true,
+                sourceIdentifier: identifier,
+                sourceKind: "holiday",
+                needsReview: false,
+                sourceTitle: title
+            ))
+        }
+    }
+
+    return generated
+}
+
 @MainActor final class CalendarStore: ObservableObject {
     static let shared = CalendarStore()
     @Published var categories: [AppCategory] { didSet { persist() } }
@@ -247,6 +377,13 @@ private func isHolidayCalendarName(_ name: String) -> Bool {
                    migrated.reminderHours == 24 {
                     migrated.reminderHours = 0
                 }
+                if migrated.sourceKind == "birthday", let birthdayDate = migrated.date {
+                    let dayStart = Calendar.current.startOfDay(for: birthdayDate)
+                    migrated.date = dayStart
+                    migrated.endDate = Calendar.current.date(byAdding: .day, value: 1, to: dayStart)
+                        ?? dayStart.addingTimeInterval(86400)
+                    migrated.isAllDay = true
+                }
                 return migrated
             }
             // Normalizza tutte le festività importate come giornata intera e
@@ -257,7 +394,7 @@ private func isHolidayCalendarName(_ name: String) -> Bool {
                 categories: loadedCategories
             )
             entries = cleanedEntries
-            if cleanedEntries != migratedEntries,
+            if cleanedEntries != value,
                let cleanedData = try? JSONEncoder().encode(cleanedEntries) {
                 d.set(cleanedData, forKey: entryKey)
             }
@@ -836,13 +973,15 @@ struct ContentView: View {
                 .foregroundStyle(p.gold)
                 .frame(height: 56)
                 .padding(.top, 8)
-                HStack {
-                    Button { movePeriod(-1) } label: { Image(systemName: "chevron.left") }
-                    Spacer()
-                    Text(periodTitle).font(.system(size: 24, weight: .bold, design: .rounded))
-                    Spacer()
-                    Button { movePeriod(1) } label: { Image(systemName: "chevron.right") }
-                }.foregroundStyle(p.primary).padding(.horizontal, 8)
+                if mode != "Totale" {
+                    HStack {
+                        Button { movePeriod(-1) } label: { Image(systemName: "chevron.left") }
+                        Spacer()
+                        Text(periodTitle).font(.system(size: 24, weight: .bold, design: .rounded))
+                        Spacer()
+                        Button { movePeriod(1) } label: { Image(systemName: "chevron.right") }
+                    }.foregroundStyle(p.primary).padding(.horizontal, 8)
+                }
                 if mode == "Mese" { monthGrid }
             else if mode == "Settimana" { weekView }
             else if mode == "Giorno" { dayView }
@@ -912,44 +1051,57 @@ struct ContentView: View {
     }
 
     private var dayView: some View {
-        VStack(spacing: 9) {
-            HStack {
-                Button {
-                    selectedDate = Calendar.current.date(byAdding: .day, value: -1, to: selectedDate) ?? selectedDate
-                } label: { Image(systemName: "chevron.left") }
-                Spacer()
-                Text(selectedDate.formatted(date: .complete, time: .omitted)).font(.headline)
-                Spacer()
-                Button {
-                    selectedDate = Calendar.current.date(byAdding: .day, value: 1, to: selectedDate) ?? selectedDate
-                } label: { Image(systemName: "chevron.right") }
-            }
-            HourlyCalendarGrid(
-                dates: [selectedDate],
-                entries: visible.filter { $0.date != nil },
-                categories: store.categories,
-                selectedDate: selectedDate,
-                palette: p,
-                isWeekly: false,
-                onEntry: { detail = $0 },
-                onSelectDate: { selectedDate = $0 }
-            )
-        }
+        HourlyCalendarGrid(
+            dates: [selectedDate],
+            entries: visible.filter { $0.date != nil },
+            categories: store.categories,
+            selectedDate: selectedDate,
+            palette: p,
+            isWeekly: false,
+            onEntry: { detail = $0 },
+            onSelectDate: { selectedDate = $0 }
+        )
     }
 
     private var totalView: some View {
         let now = Date()
-        let items = visible.filter { entry in
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
+
+        let validEntries = visible.filter { entry in
             guard let start = entry.date else { return true }
+            if specialOccurrenceGroupKey(for: entry, categories: store.categories) != nil {
+                // Compleanni e festività sono ricorrenze di calendario:
+                // la data odierna resta valida per tutta la giornata.
+                return start >= today
+            }
             return (entry.endDate ?? start) >= now
-        }.sorted {
+        }
+
+        let specialEntries = validEntries.filter {
+            specialOccurrenceGroupKey(for: $0, categories: store.categories) != nil
+        }
+        let groupedSpecialEntries = Dictionary(grouping: specialEntries) {
+            specialOccurrenceGroupKey(for: $0, categories: store.categories) ?? $0.id.uuidString
+        }
+        let nextSpecialOccurrences = groupedSpecialEntries.values.compactMap { group in
+            group.min { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
+        }
+
+        let ordinaryEntries = validEntries.filter {
+            specialOccurrenceGroupKey(for: $0, categories: store.categories) == nil
+        }
+        let items = (ordinaryEntries + nextSpecialOccurrences).sorted {
             switch ($0.date, $1.date) {
-            case let (left?, right?): return left < right
+            case let (left?, right?):
+                if left != right { return left < right }
+                return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
             case (_?, nil): return true
             case (nil, _?): return false
             case (nil, nil): return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
             }
         }
+
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Tutti gli impegni")
@@ -1151,7 +1303,10 @@ struct ContentView: View {
         let now = Date()
         let sevenDaysAhead = cal.date(byAdding: .day, value: 7, to: now) ?? now
         return visible.filter { item in
-            guard let startDate = item.date else { return false }
+            guard let startDate = item.date,
+                  !isSpecialCalendarEntry(item, categories: store.categories) else {
+                return false
+            }
             let deadline = item.endDate ?? startDate
             // Entra sette giorni prima dell'inizio e resta visibile fino alla fine effettiva.
             return startDate <= sevenDaysAhead && deadline >= now && !item.completed
@@ -1511,8 +1666,14 @@ struct ContentView: View {
             }
 
             for occurrence in repairedOccurrences { store.update(occurrence) }
+            let currentYear = Calendar.current.component(.year, from: now)
+            let fallbackHolidays = italianNationalHolidayFallbackEntries(
+                years: currentYear...(currentYear + 10),
+                categoryID: holidayCategory,
+                existingEntries: store.entries + insertedEvents
+            )
             let mergedEntries = normalizingAndDeduplicatingImportedHolidays(
-                store.entries + insertedEvents,
+                store.entries + insertedEvents + fallbackHolidays,
                 categories: store.categories
             )
             if mergedEntries != store.entries {
@@ -1638,12 +1799,16 @@ struct ContentView: View {
 
                     let sourceID = "\(contactID)-\(year)"
                     let previous = previousBySourceID[sourceID]
+                    let birthdayStart = Calendar.current.startOfDay(for: birthdayDate)
+                    let birthdayEnd = Calendar.current.date(byAdding: .day, value: 1, to: birthdayStart)
+                        ?? birthdayStart.addingTimeInterval(86400)
                     synchronizedBirthdays.append(CalendarEntry(
                         id: previous?.id ?? UUID(),
                         title: "Compleanno di \(name)",
                         categoryID: birthdayCategory,
-                        date: birthdayDate,
-                        endDate: birthdayDate,
+                        date: birthdayStart,
+                        endDate: birthdayEnd,
+                        isAllDay: true,
                         sourceIdentifier: sourceID,
                         sourceKind: "birthday",
                         recurrenceGroupID: groupID,
@@ -3655,13 +3820,17 @@ struct ExpiredView: View {
     @Binding var selectedCategories: Set<UUID>
     let palette: Palette
     let select: (CalendarEntry) -> Void
+    @State private var query = ""
 
     private var items: [CalendarEntry] {
         store.entries.filter { item in
             guard let start = item.date else { return false }
             let finish = item.endDate ?? start
             let matchesCategory = selectedCategories.isEmpty || selectedCategories.contains(item.categoryID)
-            return finish < Date() && matchesCategory
+            let matchesQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || item.title.localizedCaseInsensitiveContains(query)
+                || item.notes.localizedCaseInsensitiveContains(query)
+            return finish < Date() && matchesCategory && matchesQuery
         }.sorted { ($0.endDate ?? $0.date ?? .distantPast) > ($1.endDate ?? $1.date ?? .distantPast) }
     }
 
@@ -3709,6 +3878,7 @@ struct ExpiredView: View {
             .scrollContentBackground(.hidden)
             .background(palette.background)
             .navigationTitle("Eventi scaduti")
+            .searchable(text: $query, prompt: "Cerca negli eventi scaduti")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Fine") { dismiss() }
@@ -3719,9 +3889,45 @@ struct ExpiredView: View {
     }
 }
 struct SearchView: View {
-    @Environment(\.dismiss) private var dismiss; @ObservedObject var store: CalendarStore; let palette: Palette; let select: (CalendarEntry) -> Void; @State private var query = ""
-    private var items: [CalendarEntry] { store.entries.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.notes.localizedCaseInsensitiveContains(query) } }
-    var body: some View { NavigationStack { List(items) { e in Button { select(e); dismiss() } label: { EntryRow(entry: e, category: store.category(e), p: palette) }.disabled(e.isReadOnly).listRowBackground(palette.background) }.searchable(text: $query, prompt: "Cerca eventi e promemoria").scrollContentBackground(.hidden).background(palette.background).navigationTitle("Cerca").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fine") { dismiss() } } } } }
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var store: CalendarStore
+    let palette: Palette
+    let select: (CalendarEntry) -> Void
+    @State private var query = ""
+
+    private var items: [CalendarEntry] {
+        store.entries.filter { entry in
+            let matchesQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || entry.title.localizedCaseInsensitiveContains(query)
+                || entry.notes.localizedCaseInsensitiveContains(query)
+            guard matchesQuery else { return false }
+            guard let start = entry.date else { return true }
+            return (entry.endDate ?? start) >= Date()
+        }.sorted {
+            ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(items) { entry in
+                Button { select(entry); dismiss() } label: {
+                    EntryRow(entry: entry, category: store.category(entry), p: palette)
+                }
+                .disabled(entry.isReadOnly)
+                .listRowBackground(palette.background)
+            }
+            .searchable(text: $query, prompt: "Cerca eventi e promemoria")
+            .scrollContentBackground(.hidden)
+            .background(palette.background)
+            .navigationTitle("Cerca")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fine") { dismiss() }
+                }
+            }
+        }
+    }
 }
 
 struct Palette {
