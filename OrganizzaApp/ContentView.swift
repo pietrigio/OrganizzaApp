@@ -1215,15 +1215,29 @@ struct ContentView: View {
             // così le festività annuali restano disponibili anche oltre il 2028.
             let holidayCalendars = eventStore.calendars(for: .event)
                 .filter { isHolidayCalendarName($0.title) }
-            let holidayPredicate = eventStore.predicateForEvents(
-                withStart: startDate,
-                end: holidayEndDate,
-                calendars: holidayCalendars
-            )
-
             var queriedEvents = eventStore.events(matching: regularPredicate)
             if !holidayCalendars.isEmpty {
-                queriedEvents.append(contentsOf: eventStore.events(matching: holidayPredicate))
+                var windowStart = startDate
+                while windowStart < holidayEndDate {
+                    // EventKit tronca ogni predicate oltre quattro anni.
+                    // Finestre da tre anni garantiscono che l'intero orizzonte
+                    // delle festività venga effettivamente letto.
+                    let proposedEnd = Calendar.current.date(
+                        byAdding: .year,
+                        value: 3,
+                        to: windowStart
+                    ) ?? holidayEndDate
+                    let windowEnd = min(proposedEnd, holidayEndDate)
+                    guard windowEnd > windowStart else { break }
+
+                    let holidayPredicate = eventStore.predicateForEvents(
+                        withStart: windowStart,
+                        end: windowEnd,
+                        calendars: holidayCalendars
+                    )
+                    queriedEvents.append(contentsOf: eventStore.events(matching: holidayPredicate))
+                    windowStart = windowEnd
+                }
             }
 
             // La query ordinaria e quella estesa delle festività si sovrappongono
@@ -2498,12 +2512,7 @@ struct MonthWeekRow: View {
                             .padding(.horizontal, segment.beginsHere ? 4 : 3)
                             .frame(width: segmentWidth * CGFloat(segment.endColumn - segment.startColumn + 1), height: 18, alignment: .leading)
                             .background(Color(hex: store.category(segment.entry).hex).opacity(0.32))
-                            .clipShape(UnevenRoundedRectangle(cornerRadii: .init(
-                                topLeading: isSquare ? 0 : (segment.beginsHere ? 5 : 0),
-                                bottomLeading: isSquare ? 0 : (segment.beginsHere ? 5 : 0),
-                                bottomTrailing: isSquare ? 0 : (segment.endsHere ? 5 : 0),
-                                topTrailing: isSquare ? 0 : (segment.endsHere ? 5 : 0)
-                            )))
+                            .clipShape(RoundedRectangle(cornerRadius: isSquare ? 0 : 5))
                         }
                         .buttonStyle(.plain)
                         .offset(x: segmentWidth * CGFloat(segment.startColumn))
@@ -2541,12 +2550,9 @@ struct EventChip: View {
         .padding(.vertical, 3)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(hex: category.hex).opacity(0.30))
-        .clipShape(UnevenRoundedRectangle(cornerRadii: .init(
-            topLeading: isSquareCalendarEventTag(entry, category: category) ? 0 : (isStart ? 5 : 0),
-            bottomLeading: isSquareCalendarEventTag(entry, category: category) ? 0 : (isStart ? 5 : 0),
-            bottomTrailing: isSquareCalendarEventTag(entry, category: category) ? 0 : (isEnd ? 5 : 0),
-            topTrailing: isSquareCalendarEventTag(entry, category: category) ? 0 : (isEnd ? 5 : 0)
-        )))
+        .clipShape(RoundedRectangle(
+            cornerRadius: isSquareCalendarEventTag(entry, category: category) ? 0 : 5
+        ))
     }
 }
 struct CategoryPill: View { let category: AppCategory; var body: some View { Text(category.name).font(.system(size: 9, weight: .semibold)).padding(.horizontal, 7).padding(.vertical, 3).background(Color(hex: category.hex).opacity(0.17), in: Capsule()).foregroundStyle(Color(hex: category.hex)) } }
