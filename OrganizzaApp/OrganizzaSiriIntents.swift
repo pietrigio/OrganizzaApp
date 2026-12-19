@@ -443,18 +443,44 @@ private enum AgendaSiriAnswer {
             }
         }
 
-        // Le ricorrenze sono salvate come occorrenze individuali:
-        // ogni data della serie viene quindi restituita separatamente.
-        if dateRange == nil && !titleQuery.isEmpty {
-            let future = results.filter {
-                guard let date = $0.date else { return true }
-                return ($0.endDate ?? date) >= now || date >= now
+        // Le festività e i compleanni sono ricorrenze annuali anche quando
+        // EventKit/Rubrica li ha salvati come occorrenze separate senza un
+        // recurrenceSeriesID comune. Nelle domande senza periodo esplicito
+        // mostriamo soltanto la prossima occorrenza per ciascuna ricorrenza.
+        if dateRange == nil {
+            let today = calendar.startOfDay(for: now)
+            let future = results.filter { entry in
+                guard let date = entry.date else { return true }
+                let categoryName = categories.first(where: { $0.id == entry.categoryID })?.name
+                let isSpecial = specialAnnualGroupKey(
+                    for: entry,
+                    categoryName: categoryName
+                ) != nil
+                if isSpecial {
+                    return calendar.startOfDay(for: date) >= today
+                }
+                return (entry.endDate ?? date) >= now || date >= now
             }
+
             if !future.isEmpty {
-                // For title-only questions, show only the next occurrence of each annual series.
                 var shownAnnualSeries = Set<String>()
+                var shownSpecialSeries = Set<String>()
                 results = future.filter { entry in
-                    guard entry.recurrenceFrequency == "Annuale" else { return true }
+                    let categoryName = categories.first(where: { $0.id == entry.categoryID })?.name
+                    if let specialKey = specialAnnualGroupKey(
+                        for: entry,
+                        categoryName: categoryName
+                    ) {
+                        return shownSpecialSeries.insert(specialKey).inserted
+                    }
+
+                    // Conserva il comportamento precedente per le altre
+                    // ricorrenze annuali, senza collassare gli eventi normali.
+                    guard !titleQuery.isEmpty,
+                          entry.recurrenceFrequency == "Annuale" else {
+                        return true
+                    }
+
                     let seriesKey: String
                     if let seriesID = entry.recurrenceSeriesID ?? entry.recurrenceGroupID {
                         seriesKey = "series:\(seriesID.uuidString)"
@@ -463,20 +489,20 @@ private enum AgendaSiriAnswer {
                     }
                     return shownAnnualSeries.insert(seriesKey).inserted
                 }
-            } else {
+            } else if !titleQuery.isEmpty {
                 results = Array(results.suffix(3))
             }
-        } else if dateRange == nil, category != nil {
-            // Senza un periodo esplicito, "tutti gli eventi in Viaggi"
-            // restituisce l'intero tag: prima i prossimi, poi i più recenti passati.
-            results.sort {
-                let leftDate = $0.date ?? .distantFuture
-                let rightDate = $1.date ?? .distantFuture
-                let leftIsUpcoming = leftDate >= now || ($0.endDate ?? leftDate) >= now
-                let rightIsUpcoming = rightDate >= now || ($1.endDate ?? rightDate) >= now
-                if leftIsUpcoming != rightIsUpcoming { return leftIsUpcoming }
-                if leftIsUpcoming { return leftDate < rightDate }
-                return leftDate > rightDate
+
+            if category != nil {
+                results.sort {
+                    let leftDate = $0.date ?? .distantFuture
+                    let rightDate = $1.date ?? .distantFuture
+                    let leftIsUpcoming = leftDate >= now || ($0.endDate ?? leftDate) >= now
+                    let rightIsUpcoming = rightDate >= now || ($1.endDate ?? rightDate) >= now
+                    if leftIsUpcoming != rightIsUpcoming { return leftIsUpcoming }
+                    if leftIsUpcoming { return leftDate < rightDate }
+                    return leftDate > rightDate
+                }
             }
         }
 
@@ -538,6 +564,39 @@ private enum AgendaSiriAnswer {
         return words.joined()
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
+    }
+
+    private static func specialAnnualGroupKey(
+        for entry: CalendarEntry,
+        categoryName: String?
+    ) -> String? {
+        let normalizedCategory = normalize(categoryName ?? "")
+        let isHoliday = entry.sourceKind == "holiday"
+            || normalizedCategory.contains("festivita")
+            || normalizedCategory.contains("holiday")
+        let isBirthday = entry.sourceKind == "birthday"
+            || normalizedCategory.contains("compleann")
+            || normalizedCategory.contains("birthday")
+
+        guard isHoliday || isBirthday else { return nil }
+
+        let normalizedTitle = normalize(entry.title)
+        guard !normalizedTitle.isEmpty else { return nil }
+
+        if isBirthday {
+            // Gli ID dei compleanni importati dalla Rubrica terminano con
+            // "-ANNO": togli l'anno per identificare sempre lo stesso contatto.
+            if let sourceID = entry.sourceIdentifier,
+               let suffixRange = sourceID.range(
+                    of: #"-\d{4}$"#,
+                    options: .regularExpression
+               ) {
+                return "birthday::\(sourceID[..<suffixRange.lowerBound])"
+            }
+            return "birthday::\(normalizedTitle)"
+        }
+
+        return "holiday::\(normalizedTitle)"
     }
 
     private static func containsPhrase(_ phrase: String, in text: String) -> Bool {
