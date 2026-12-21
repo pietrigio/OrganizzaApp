@@ -86,9 +86,9 @@ struct OrganizzaAppShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: AskOrganizzaIntent(),
             phrases: [
-                "Ask \\(.applicationName)",
-                "Ask a question with \\(.applicationName)",
-                "Check \\(.applicationName)"
+                "Ask \(.applicationName)",
+                "Ask a question with \(.applicationName)",
+                "Check \(.applicationName)"
             ]
             shortTitle: "Chiedi a iLyfe",
             systemImageName: "calendar"
