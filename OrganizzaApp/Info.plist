@@ -15,7 +15,28 @@
     <key>CFBundleShortVersionString</key>
     <string>1.0</string>
     <key>CFBundleVersion</key>
-    <string>134</string>
+    <string>137</string>
+    <key>INAlternativeAppNames</key>
+    <array>
+        <dict>
+            <key>INAlternativeAppName</key>
+            <string>Organizza</string>
+            <key>INAlternativeAppNamePronunciationHint</key>
+            <string>organizza</string>
+        </dict>
+        <dict>
+            <key>INAlternativeAppName</key>
+            <string>Life</string>
+            <key>INAlternativeAppNamePronunciationHint</key>
+            <string>laif</string>
+        </dict>
+        <dict>
+            <key>INAlternativeAppName</key>
+            <string>Hi-Life</string>
+            <key>INAlternativeAppNamePronunciationHint</key>
+            <string>hai laif</string>
+        </dict>
+    </array>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>NSCalendarsFullAccessUsageDescription</key>
