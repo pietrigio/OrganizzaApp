@@ -65,10 +65,16 @@ struct ContentView: View {
             .onAppear {
                 UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
                 store.refreshNotifications()
+                if UserDefaults.standard.bool(forKey: "iLyfe.openSearchAfterSiriFallback") {
+                    openSiriSearchFallback()
+                }
                 if !hasStartedInitialAppleSync {
                     hasStartedInitialAppleSync = true
                     Task { await importAppleData() }
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .iLyfeSiriSearchFallback)) { _ in
+                openSiriSearchFallback()
             }
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
@@ -131,6 +137,12 @@ struct ContentView: View {
                 Text(calendarImportAlert)
             }
 
+    }
+
+    private func openSiriSearchFallback() {
+        UserDefaults.standard.removeObject(forKey: "iLyfe.openSearchAfterSiriFallback")
+        isHome = false
+        showSearch = true
     }
 
     private var home: some View {

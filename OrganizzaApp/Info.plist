@@ -17,26 +17,26 @@
     <key>CFBundleShortVersionString</key>
     <string>1.0</string>
     <key>CFBundleVersion</key>
-    <string>143</string>
+    <string>144</string>
     <key>INAlternativeAppNames</key>
     <array>
         <dict>
             <key>INAlternativeAppName</key>
-            <string>Organizza</string>
+            <string>APP_NAME_SYNONYM_1</string>
             <key>INAlternativeAppNamePronunciationHint</key>
-            <string>organizza</string>
+            <string>APP_NAME_SYNONYM_1_PRONUNCIATION</string>
         </dict>
         <dict>
             <key>INAlternativeAppName</key>
-            <string>Life</string>
+            <string>APP_NAME_SYNONYM_2</string>
             <key>INAlternativeAppNamePronunciationHint</key>
-            <string>laif</string>
+            <string>APP_NAME_SYNONYM_2_PRONUNCIATION</string>
         </dict>
         <dict>
             <key>INAlternativeAppName</key>
-            <string>Hi-Life</string>
+            <string>APP_NAME_SYNONYM_3</string>
             <key>INAlternativeAppNamePronunciationHint</key>
-            <string>hai laif</string>
+            <string>APP_NAME_SYNONYM_3_PRONUNCIATION</string>
         </dict>
     </array>
     <key>LSRequiresIPhoneOS</key>

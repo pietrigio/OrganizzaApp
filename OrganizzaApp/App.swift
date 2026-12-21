@@ -3,6 +3,10 @@ import UIKit
 import BackgroundTasks
 import UserNotifications
 
+extension Notification.Name {
+    static let iLyfeSiriSearchFallback = Notification.Name("it.personal.organizza.siri-search-fallback")
+}
+
 @MainActor
 final class OrganizzaAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private static let notificationRefreshIdentifier = "it.personal.organizza.notification-refresh"
@@ -23,6 +27,20 @@ final class OrganizzaAppDelegate: NSObject, UIApplicationDelegate, UNUserNotific
             self.handleNotificationRefresh(task: refreshTask)
         }
         scheduleNotificationRefresh()
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        continue userActivity: NSUserActivity,
+        restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void
+    ) -> Bool {
+        guard userActivity.activityType == "it.personal.organizza.searchNotebookItems" else {
+            return false
+        }
+
+        UserDefaults.standard.set(true, forKey: "iLyfe.openSearchAfterSiriFallback")
+        NotificationCenter.default.post(name: .iLyfeSiriSearchFallback, object: nil)
         return true
     }
 

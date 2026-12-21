@@ -1,0 +1,45 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Ask ${applicationName}": {
+      "localizations": {
+        "it": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Chiedi a ${applicationName}",
+              "Chiedi qualcosa a ${applicationName}"
+            ]
+          }
+        }
+      }
+    },
+    "Ask a question with ${applicationName}": {
+      "localizations": {
+        "it": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Fai una domanda a ${applicationName}",
+              "Domanda a ${applicationName}"
+            ]
+          }
+        }
+      }
+    },
+    "Check ${applicationName}": {
+      "localizations": {
+        "it": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Interroga ${applicationName}",
+              "Consulta ${applicationName}"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

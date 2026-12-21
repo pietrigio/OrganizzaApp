@@ -10,6 +10,8 @@
 		A10000000000000000000003 /* OrganizzaSiriIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000005 /* OrganizzaSiriIntents.swift */; };
 		A10000000000000000000004 /* CalendarCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000006 /* CalendarCore.swift */; };
 		A10000000000000000000005 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000007 /* Assets.xcassets */; };
+		A10000000000000000000008 /* AppShortcuts.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000012 /* AppShortcuts.xcstrings */; };
+		A10000000000000000000009 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000015 /* InfoPlist.strings */; };
 		A10000000000000000000006 /* IntentHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000008 /* IntentHandler.swift */; };
 		A10000000000000000000007 /* OrganizzaAppIntentsExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B10000000000000000000011 /* OrganizzaAppIntentsExtension.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
@@ -25,6 +27,10 @@
 		B10000000000000000000010 /* OrganizzaApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = OrganizzaApp.entitlements; sourceTree = "<group>"; };
 		B10000000000000000000003 /* OrganizzaApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OrganizzaApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B10000000000000000000011 /* OrganizzaAppIntentsExtension.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = OrganizzaAppIntentsExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000000000000000000012 /* AppShortcuts.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = AppShortcuts.xcstrings; sourceTree = "<group>"; };
+		B10000000000000000000013 /* InfoPlist.strings (en) */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		B10000000000000000000014 /* InfoPlist.strings (it) */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = it; path = it.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		B10000000000000000000015 /* InfoPlist.strings */ = {isa = PBXVariantGroup; children = (B10000000000000000000013 /* InfoPlist.strings (en) */, B10000000000000000000014 /* InfoPlist.strings (it) */, ); name = InfoPlist.strings; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 /* Begin PBXFrameworksBuildPhase section */
 		C10000000000000000000001 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
@@ -32,7 +38,7 @@
 /* End PBXFrameworksBuildPhase section */
 /* Begin PBXGroup section */
 		D10000000000000000000001 = {isa = PBXGroup; children = (D10000000000000000000002 /* OrganizzaApp */, D10000000000000000000004 /* OrganizzaAppIntentsExtension */, D10000000000000000000003 /* Products */, ); sourceTree = "<group>"; };
-		D10000000000000000000002 /* OrganizzaApp */ = {isa = PBXGroup; path = OrganizzaApp; sourceTree = "<group>"; children = (B10000000000000000000001 /* App.swift */, B10000000000000000000002 /* ContentView.swift */, B10000000000000000000005 /* OrganizzaSiriIntents.swift */, B10000000000000000000006 /* CalendarCore.swift */, B10000000000000000000007 /* Assets.xcassets */, B10000000000000000000004 /* Info.plist */, B10000000000000000000010 /* OrganizzaApp.entitlements */, ); };
+		D10000000000000000000002 /* OrganizzaApp */ = {isa = PBXGroup; path = OrganizzaApp; sourceTree = "<group>"; children = (B10000000000000000000001 /* App.swift */, B10000000000000000000002 /* ContentView.swift */, B10000000000000000000005 /* OrganizzaSiriIntents.swift */, B10000000000000000000006 /* CalendarCore.swift */, B10000000000000000000007 /* Assets.xcassets */, B10000000000000000000004 /* Info.plist */, B10000000000000000000010 /* OrganizzaApp.entitlements */, B10000000000000000000012 /* AppShortcuts.xcstrings */, B10000000000000000000015 /* InfoPlist.strings */, ); };
 		D10000000000000000000004 /* OrganizzaAppIntentsExtension */ = {isa = PBXGroup; path = OrganizzaAppIntentsExtension; sourceTree = "<group>"; children = (B10000000000000000000008 /* IntentHandler.swift */, B10000000000000000000009 /* Info.plist */, ); };
 		D10000000000000000000003 /* Products */ = {isa = PBXGroup; name = Products; sourceTree = "<group>"; children = (B10000000000000000000003 /* OrganizzaApp.app */, B10000000000000000000011 /* OrganizzaAppIntentsExtension.appex */, ); };
 /* End PBXGroup section */
@@ -50,7 +56,7 @@
 		E10000000000000000000002 /* Project object */ = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 1500; }; buildConfigurationList = F10000000000000000000001; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); mainGroup = D10000000000000000000001; productRefGroup = D10000000000000000000003 /* Products */; projectDirPath = ""; projectRoot = ""; targets = (E10000000000000000000001 /* OrganizzaApp */, E10000000000000000000003 /* OrganizzaAppIntentsExtension */, ); };
 /* End PBXProject section */
 /* Begin PBXResourcesBuildPhase section */
-		C10000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000005 /* Assets.xcassets in Resources */, ); runOnlyForDeploymentPostprocessing = 0; };
+		C10000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000005 /* Assets.xcassets in Resources */, A10000000000000000000008 /* AppShortcuts.xcstrings in Resources */, A10000000000000000000009 /* InfoPlist.strings in Resources */, ); runOnlyForDeploymentPostprocessing = 0; };
 		C10000000000000000000006 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 /* Begin PBXSourcesBuildPhase section */
