@@ -89,7 +89,7 @@ struct OrganizzaAppShortcuts: AppShortcutsProvider {
                 "Ask \(.applicationName)",
                 "Ask a question with \(.applicationName)",
                 "Check \(.applicationName)"
-            ]
+            ],
             shortTitle: "Chiedi a iLyfe",
             systemImageName: "calendar"
         )
