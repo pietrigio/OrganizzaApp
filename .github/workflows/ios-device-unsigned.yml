@@ -1,4 +1,4 @@
-name: Build Organizza for iPhone (unsigned IPA)
+name: Build iLyfe for iPhone (unsigned IPA)
 
 on:
   push:
@@ -14,6 +14,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Prepare iLyfe app icon
+        run: |
+          icon_path="OrganizzaApp/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+          test -s "$icon_path"
+          sips -z 1024 1024 "$icon_path" >/dev/null
 
       - name: Show Xcode version
         run: xcodebuild -version
@@ -37,13 +43,13 @@ jobs:
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/
           cd build/ipa
-          /usr/bin/zip -qry Organizza.ipa Payload
-          test -s Organizza.ipa
+          /usr/bin/zip -qry iLyfe.ipa Payload
+          test -s iLyfe.ipa
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Organizza-unsigned-IPA
-          path: build/ipa/Organizza.ipa
+          name: iLyfe-unsigned-IPA
+          path: build/ipa/iLyfe.ipa
           if-no-files-found: error
           retention-days: 7

@@ -34,11 +34,11 @@ final class OrganizzaAppDelegate: NSObject, UIApplicationDelegate, UNUserNotific
         let request = BGAppRefreshTaskRequest(
             identifier: Self.notificationRefreshIdentifier
         )
-        request.earliestBeginDate = Date(timeIntervalSinceNow: 6 * 60 * 60)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 60 * 60)
         do {
             try BGTaskScheduler.shared.submit(request)
         } catch {
-            print("Organizza: impossibile pianificare l'aggiornamento notifiche: \(error)")
+            print("iLyfe: impossibile pianificare l'aggiornamento notifiche: \(error)")
         }
     }
 
@@ -59,6 +59,22 @@ final class OrganizzaAppDelegate: NSObject, UIApplicationDelegate, UNUserNotific
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         completionHandler([.banner, .list, .sound])
+        Task { @MainActor in
+            CalendarStore.shared.refreshNotificationsImmediately()
+            self.scheduleNotificationRefresh()
+        }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        completionHandler()
+        Task { @MainActor [weak self] in
+            CalendarStore.shared.refreshNotificationsImmediately()
+            self?.scheduleNotificationRefresh()
+        }
     }
 }
 

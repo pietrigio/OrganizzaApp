@@ -1,4 +1,4 @@
-name: Build Organizza iOS
+name: Build iLyfe iOS
 
 on:
   workflow_dispatch:

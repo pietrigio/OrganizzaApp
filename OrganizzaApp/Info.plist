@@ -3,27 +3,27 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDisplayName</key>
-    <string>Organizza</string>
+    <string>iLyfe</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
     <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
     <key>CFBundleName</key>
-    <string>Organizza</string>
+    <string>iLyfe</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
     <string>1.0</string>
     <key>CFBundleVersion</key>
-    <string>133</string>
+    <string>134</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>NSCalendarsFullAccessUsageDescription</key>
-    <string>Organizza importa gli eventi di Apple Calendar per organizzarli insieme agli altri impegni.</string>
+    <string>iLyfe importa gli eventi di Apple Calendar per organizzarli insieme agli altri impegni.</string>
     <key>NSRemindersFullAccessUsageDescription</key>
-    <string>Organizza importa i promemoria Apple per visualizzarli insieme agli altri impegni.</string>
+    <string>iLyfe importa i promemoria Apple per visualizzarli insieme agli altri impegni.</string>
     <key>NSContactsUsageDescription</key>
-    <string>Organizza legge le date di compleanno dei contatti per inserirli nel calendario come ricorrenze annuali.</string>
+    <string>iLyfe legge le date di compleanno dei contatti per inserirli nel calendario come ricorrenze annuali.</string>
     <key>UILaunchScreen</key>
     <dict/>
     <key>UISupportedInterfaceOrientations</key>

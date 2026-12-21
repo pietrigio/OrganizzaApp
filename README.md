@@ -1,10 +1,10 @@
-# Organizza — progetto iOS SwiftUI
+# iLyfe — progetto iOS SwiftUI
 
 Prima versione del progetto personale per iPhone.
 
 ## Apertura e installazione
-1. Apri `OrganizzaApp.xcodeproj` con Xcode su un Mac.
-2. Seleziona il target `OrganizzaApp`.
+1. Apri `iLyfeApp.xcodeproj` con Xcode su un Mac.
+2. Seleziona il target `iLyfeApp`.
 3. In **Signing & Capabilities**, seleziona il tuo Team Apple.
 4. Se necessario, cambia il Bundle Identifier `it.personal.organizza` con uno univoco.
 5. Collega l'iPhone, selezionalo come destinazione e premi **Run**.

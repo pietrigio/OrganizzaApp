@@ -4,9 +4,9 @@ import SwiftUI
 
 @available(iOS 26.0, *)
 struct AskOrganizzaIntent: AppIntent {
-    static var title: LocalizedStringResource = "Chiedi a Organizza"
+    static var title: LocalizedStringResource = "Chiedi a iLyfe"
     static var description = IntentDescription(
-        "Consulta gli impegni di Organizza per data, titolo, categoria e ricorrenze."
+        "Consulta gli impegni di iLyfe per data, titolo, categoria e ricorrenze."
     )
 
     @Parameter(
@@ -88,7 +88,7 @@ struct OrganizzaAppShortcuts: AppShortcutsProvider {
             phrases: [
                 "Chiedi a \(.applicationName)"
             ],
-            shortTitle: "Chiedi a Organizza",
+            shortTitle: "Chiedi a iLyfe",
             systemImageName: "calendar"
         )
     }
@@ -182,7 +182,7 @@ private struct OrganizzaAgendaSnippetView: View {
                 .foregroundStyle(.tint)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Organizza")
+                Text("iLyfe")
                     .font(.headline.weight(.bold))
                 Text(heading)
                     .font(.caption)
