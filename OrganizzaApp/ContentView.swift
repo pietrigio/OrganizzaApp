@@ -2296,6 +2296,7 @@ struct EntryEditor: View {
                     }
                 }
 
+                if hasDate {
                 Section("Notifiche") {
                     Toggle("Attiva notifica", isOn: $notify)
                     if notify {
@@ -2333,6 +2334,7 @@ struct EntryEditor: View {
                     }
                 }
             }
+                }
             .navigationTitle(entry == nil ? "Nuovo impegno" : "Modifica impegno")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2354,7 +2356,9 @@ struct EntryEditor: View {
             .onChange(of: hasDate) { _, newValue in
                 if !newValue {
                     isAllDay = false
-                    if hours == -1 { hours = 0 }
+                    notify = false
+                    hours = 0
+                    customReminderDate = Date().addingTimeInterval(3600)
                 }
             }
             .onChange(of: categoryID) { _, _ in
@@ -2456,9 +2460,9 @@ struct EntryEditor: View {
             updated.endDate = hasDate ? (isReminderCategory ? date : (isAllDay ? allDayEndDate(from: date) : endDate)) : nil
             updated.isAllDay = hasDate && isAllDay
             updated.notes = notes
-            updated.reminderEnabled = notify
+            updated.reminderEnabled = hasDate && notify
             updated.reminderHours = (hours == -1 ? 0 : hours)
-            updated.reminderDate = notify && hours == -1 ? customReminderDate : nil
+            updated.reminderDate = hasDate && notify && hours == -1 ? customReminderDate : nil
             updated.needsReview = false
             replacements[index] = updated
         }
@@ -2570,9 +2574,9 @@ struct EntryEditor: View {
             occurrence.endDate = occurrenceEnd
             occurrence.isAllDay = isAllDay
             occurrence.notes = notes
-            occurrence.reminderEnabled = notify
+            occurrence.reminderEnabled = hasDate && notify
             occurrence.reminderHours = (hours == -1 ? 0 : hours)
-            occurrence.reminderDate = notify && hours == -1
+            occurrence.reminderDate = hasDate && notify && hours == -1
                 ? occurrenceStart.addingTimeInterval(customReminderDate.timeIntervalSince(date))
                 : nil
             occurrence.recurrenceGroupID = targetGroupForOccurrences
@@ -2728,7 +2732,7 @@ struct EntryEditor: View {
             date: savedStartDate,
             endDate: savedEndDate,
             notes: notes,
-            reminderEnabled: notify,
+            reminderEnabled: hasDate && notify,
             reminderHours: (hours == -1 ? 0 : hours),
             reminderDate: notify && hours == -1 ? customReminderDate : nil,
             isAllDay: hasDate && isAllDay,
