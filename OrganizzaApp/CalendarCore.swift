@@ -651,7 +651,7 @@ func italianNationalHolidayFallbackEntries(
         // Le serie giornaliere o settimanali senza una data finale possono
         // usare un trigger ripetuto: una sola richiesta copre tutte le occorrenze.
         let recurringGroups = Dictionary(
-            grouping: entries.filter { $0.recurrenceGroupID != nil && $0.recurrenceFrequency != nil },
+            grouping: entries.filter { $0.date != nil && $0.recurrenceGroupID != nil && $0.recurrenceFrequency != nil },
             by: { $0.recurrenceGroupID! }
         )
 
@@ -673,7 +673,7 @@ func italianNationalHolidayFallbackEntries(
 
         // Per le occorrenze singole e le serie finite programma le prossime
         // notifiche in ordine cronologico, entro il margine del sistema iOS.
-        for entry in entries where entry.reminderEnabled && !handledEntryIDs.contains(entry.id) {
+        for entry in entries where entry.date != nil && entry.reminderEnabled && !handledEntryIDs.contains(entry.id) {
             guard let eventDate = entry.date else { continue }
             let fireDate = entry.reminderDate
                 ?? eventDate.addingTimeInterval(-Double(entry.reminderHours * 3600))
