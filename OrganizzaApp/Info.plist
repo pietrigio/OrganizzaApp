@@ -4,6 +4,8 @@
 <dict>
     <key>CFBundleDisplayName</key>
     <string>iLyfe</string>
+    <key>CFBundleSpokenName</key>
+    <string>i Life</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -15,7 +17,7 @@
     <key>CFBundleShortVersionString</key>
     <string>1.0</string>
     <key>CFBundleVersion</key>
-    <string>137</string>
+    <string>140</string>
     <key>INAlternativeAppNames</key>
     <array>
         <dict>
